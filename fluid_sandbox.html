@@ -1,0 +1,2436 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fluid Raytracing Sandbox</title>
+<style>
+  html, body { margin:0; height:100%; background:#0a0a0f; overflow:hidden;
+               font-family:'Segoe UI', system-ui, sans-serif; }
+  #gpucanvas { position:fixed; inset:0; width:100vw; height:100vh; display:block; cursor:crosshair; }
+  #hud { position:fixed; top:14px; left:16px; color:rgba(220,228,245,.75);
+         font:12px/1.5 Consolas, monospace; pointer-events:none; white-space:pre;
+         text-shadow:0 1px 4px rgba(0,0,0,.8); }
+  #panel { position:fixed; top:14px; right:14px; width:280px; }
+  #errorcard { position:fixed; inset:0; display:none; align-items:center; justify-content:center; }
+  #errorcard.show { display:flex; }
+  #errorcard .card { max-width:480px; padding:28px 32px; border-radius:16px;
+    background:rgba(20,22,30,.72); backdrop-filter:blur(18px);
+    border:1px solid rgba(255,255,255,.08); color:#dde4f5;
+    box-shadow:0 24px 80px rgba(0,0,0,.6); }
+  #errorcard h2 { margin:0 0 10px; font-size:18px; font-weight:600; }
+  #errorcard p { margin:0; font-size:13.5px; line-height:1.6; color:rgba(221,228,245,.85); }
+  #panel { max-height:calc(100vh - 28px); overflow-y:auto; font-size:12.5px; color:#cfd6e8;
+           scrollbar-width:thin; user-select:none; }
+  #panel details { margin-bottom:8px; border-radius:12px; background:rgba(18,20,30,.62);
+    backdrop-filter:blur(16px); border:1px solid rgba(255,255,255,.07); overflow:hidden;
+    box-shadow:0 8px 28px rgba(0,0,0,.35); }
+  #panel summary { padding:9px 14px; cursor:pointer; font-weight:600; letter-spacing:.4px;
+    font-size:12px; text-transform:uppercase; color:rgba(210,220,245,.85); list-style:none; }
+  #panel summary::-webkit-details-marker { display:none; }
+  #panel details[open] summary { border-bottom:1px solid rgba(255,255,255,.06); }
+  #panel .row { display:flex; align-items:center; gap:8px; padding:6px 14px; }
+  #panel .row label { flex:0 0 88px; color:rgba(200,210,235,.75); font-size:11.5px; }
+  #panel .row input[type=range] { flex:1; accent-color:#7c8cff; height:14px; }
+  #panel .row .val { flex:0 0 38px; text-align:right; font:11px Consolas,monospace;
+    color:rgba(160,175,215,.9); }
+  #panel .seg { display:flex; gap:4px; padding:8px 14px; }
+  #panel .seg button, #panel .btns button, #panel .presets button { flex:1; padding:6px 4px;
+    border-radius:8px; border:1px solid rgba(255,255,255,.1); background:rgba(255,255,255,.05);
+    color:#cfd6e8; cursor:pointer; font-size:11.5px; transition:all .15s; }
+  #panel .seg button:hover, #panel .btns button:hover, #panel .presets button:hover {
+    background:rgba(124,140,255,.18); }
+  #panel .seg button.on { background:rgba(124,140,255,.35); border-color:rgba(124,140,255,.6);
+    color:#fff; }
+  #panel .btns { display:flex; gap:4px; padding:8px 14px; }
+  #panel .presets { display:grid; grid-template-columns:1fr 1fr; gap:4px; padding:8px 14px; }
+  #panel .swatches { display:flex; gap:5px; padding:8px 14px; flex-wrap:wrap; }
+  #panel .swatches .sw { width:24px; height:24px; border-radius:7px; cursor:pointer;
+    border:2px solid transparent; transition:transform .12s; }
+  #panel .swatches .sw:hover { transform:scale(1.15); }
+  #panel .swatches .sw.on { border-color:#fff; }
+  #panel input[type=color] { border:none; background:none; width:36px; height:24px; cursor:pointer; }
+  #panel input[type=checkbox] { accent-color:#7c8cff; }
+  #toasts { position:fixed; right:14px; bottom:14px; display:flex; flex-direction:column;
+    gap:8px; z-index:50; }
+  #toasts .toast { padding:10px 16px; border-radius:10px; background:rgba(24,26,38,.85);
+    backdrop-filter:blur(14px); border:1px solid rgba(255,255,255,.1); color:#dde4f5;
+    font-size:12.5px; box-shadow:0 10px 30px rgba(0,0,0,.5); transition:opacity .4s, transform .4s; }
+  #toasts .toast.out { opacity:0; transform:translateY(8px); }
+</style>
+</head>
+<body>
+<canvas id="gpucanvas"></canvas>
+<div id="hud"></div>
+<div id="panel"></div>
+<div id="errorcard"><div class="card"><h2 id="errtitle"></h2><p id="errbody"></p></div></div>
+<script>
+'use strict';
+
+// ===== CONFIG =====
+const CFG = {
+  mode: 'ink',                       // 'ink' | 'fire' | 'water'
+  paused: false,
+  quality: 'high',                   // 'low' | 'high' | 'ultra'
+  renderScale: 1.0,                  // 0.6..1.0
+  autoRenderScale: true,
+  exposure: 1.0, bloomAmount: 0.35,
+  lightAzimuth: 0.9, lightElevation: 0.95, lightIntensity: 6.0,
+  // ink / fire
+  jacobiIters: 40,
+  vorticity: 2.2, buoyancy: 1.2, cooling: 0.35,
+  dyeDissipation: 0.02, velDamping: 0.05,
+  brushRadius: 0.07, brushStrength: 6.0,
+  palette: 'nebula',
+  densityMul: 28.0, emissMul: 14.0,
+  // water
+  flipBlend: 0.97, waterJacobi: 50, gravity: 9.8, densK: 0.02,
+  gravityTilt: [0, -1, 0],
+  waterColor: [0.25, 0.75, 0.85],    // apparent water tint; absorption = (1 - tint) * strength
+  absorbStrength: 5.0,
+  pour: false,
+  autoPour: false,
+  autoTilt: null,            // { amp, freq } or null
+  emitter: false,
+  debugParticles: false,
+};
+const tiltState = { ax: 0, az: 0 };   // gravity tilt angles (arrow keys / autoTilt)
+const MODE_TUNING = {
+  ink:  { vorticity: 2.2, buoyancy: 1.2, cooling: 0.35, dyeDissipation: 0.02,
+          densityMul: 28, emissMul: 14, emitter: false },
+  fire: { vorticity: 3.5, buoyancy: 3.2, cooling: 1.4, dyeDissipation: 0.25,
+          densityMul: 16, emissMul: 14, emitter: true },
+};
+const QUALITY = {
+  low:   { inkGrid: 128, volSteps:  96, shadowSteps: 24, waterN: 48 },
+  high:  { inkGrid: 176, volSteps: 128, shadowSteps: 28, waterN: 64 },
+  ultra: { inkGrid: 224, volSteps: 160, shadowSteps: 32, waterN: 80 },
+};
+const WATER_FILL = 0.5;       // default pool fraction; particle count derives from it (8/cell)
+const DENS_GRID  = 128;
+const FLOOR_Y = -0.62;
+const PALETTES = {
+  nebula:   [[0.35, 0.20, 1.40], [1.30, 0.25, 0.70]],
+  sunset:   [[1.40, 0.50, 0.10], [0.90, 0.10, 0.45]],
+  electric: [[0.10, 0.90, 1.50], [0.20, 0.30, 1.40]],
+  oilslick: [[0.90, 1.10, 0.30], [0.40, 0.20, 1.20]],
+  monoink:  [[0.85, 0.90, 1.00], [0.25, 0.30, 0.40]],
+  toxic:    [[0.30, 1.40, 0.20], [0.90, 1.20, 0.10]],
+  ocean:    [[0.10, 0.70, 1.20], [0.05, 0.25, 0.90]],
+  candy:    [[1.30, 0.30, 0.90], [0.30, 0.90, 1.30]],
+};
+function paletteColor(tSec) {
+  const P = PALETTES[CFG.palette] || PALETTES.nebula;
+  const m = 0.5 + 0.5 * Math.sin(tSec * 0.4);
+  const j = 0.9 + 0.2 * Math.sin(tSec * 7.31);
+  return [0, 1, 2].map(i => (P[0][i] + (P[1][i] - P[0][i]) * m) * j);
+}
+
+// ===== UTIL =====
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const v3 = {
+  add: (a, b) => [a[0]+b[0], a[1]+b[1], a[2]+b[2]],
+  sub: (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]],
+  scale: (a, s) => [a[0]*s, a[1]*s, a[2]*s],
+  dot: (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2],
+  cross: (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]],
+  norm: (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0]/l, a[1]/l, a[2]/l]; },
+};
+function el(tag, cls, parent) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  (parent || document.body).appendChild(e);
+  return e;
+}
+
+// ===== DEBUG =====
+const dbgErrors = [];
+let emaMs = 16.7;
+const _cerr = console.error.bind(console);
+console.error = (...a) => { dbgErrors.push(a.map(String).join(' ')); _cerr(...a); };
+let lastFrameWall = 0;
+window.__fluidDebug = {
+  get fps() { return (performance.now() - lastFrameWall > 500) ? 0 : Math.round(1000 / emaMs); },
+  get frameMs() { return +emaMs.toFixed(2); },
+  get mode() { return CFG.mode; },
+  get renderScale() { return CFG.renderScale; },
+  get gridRes() { return ink ? ink.N : 0; },
+  get particleCount() { return water ? water.P : 0; },
+  gridProbe: () => waterProbeImpl(),
+  particleStats: () => particleStatsImpl(),
+  probePos: (i) => readBufF32(water.buf.pos, i * 4, 4),
+  probeVel: (i) => readBufF32(water.buf.vel, i * 4, 4),
+  probeGridV: (x, y, z) => readBufF32(water.buf.gv, x + y * water.N + z * water.N * (water.N + 1), 1),
+  async probeMass(x, y, z) {
+    const idx = x + y * water.N + z * water.N * water.N;
+    const st = gpu.device.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = gpu.device.createCommandEncoder();
+    enc.copyBufferToBuffer(water.buf.massC, idx * 4, st, 0, 4);
+    gpu.device.queue.submit([enc.finish()]);
+    await st.mapAsync(GPUMapMode.READ);
+    const v = new Int32Array(st.getMappedRange())[0] / 65536;
+    st.unmap(); st.destroy();
+    return v;
+  },
+  errors: dbgErrors,
+  meanLuma: () => meanLuma(),
+  get cfg() { return CFG; },        // dev/verification access
+  get camera() { return cam; },
+  get splat() { return splatState; },
+  dyeSample: (x, y, z) => dyeSampleImpl(x, y, z),
+  velSample: (x, y, z) => dyeSampleImpl(x, y, z, 'vel'),
+  divergenceL2: () => (CFG.mode === 'water' ? waterDivergenceL2Impl() : divergenceL2Impl()),
+  setMode: (m) => setMode(m),
+  applyPreset: (n) => applyPreset(n),
+  toast: (msg) => toast(msg),
+  simSteps: 0,
+  tick(n = 1) {   // deterministic stepping for verification (immune to hidden-tab throttling)
+    let t = lastT || performance.now();
+    for (let i = 0; i < n; i++) {
+      t += 16.7;
+      try { frameBody(t); } catch (e) { console.error('tick: ' + (e && e.stack || e)); }
+    }
+  },
+};
+
+function showFatal(title, body) {
+  document.getElementById('errtitle').textContent = title;
+  document.getElementById('errbody').innerHTML = body;
+  document.getElementById('errorcard').classList.add('show');
+  document.getElementById('gpucanvas').style.display = 'none';
+}
+window.showFatal = showFatal;
+
+// ===== CAMERA =====
+const cam = { az: 0.7, el: 0.35, dist: 2.6, target: [0, 0, 0] };
+const FOV_TAN = Math.tan(19 * Math.PI / 180);   // 38 deg vertical fov
+function camBasis() {
+  const ce = Math.cos(cam.el), se = Math.sin(cam.el);
+  const pos = [
+    cam.target[0] + cam.dist * ce * Math.sin(cam.az),
+    cam.target[1] + cam.dist * se,
+    cam.target[2] + cam.dist * ce * Math.cos(cam.az),
+  ];
+  const fwd = v3.norm(v3.sub(cam.target, pos));
+  const right = v3.norm(v3.cross(fwd, [0, 1, 0]));
+  const up = v3.cross(right, fwd);
+  return { pos, fwd, right, up };
+}
+
+// ===== WGSL-COMMON =====
+const WGSL_COMMON = /* wgsl */`
+struct RenderU {
+  camPos: vec3f, fovTan: f32,
+  camRight: vec3f, aspect: f32,
+  camUp: vec3f, time: f32,
+  camFwd: vec3f, mode: f32,
+  lightDir: vec3f, lightIntensity: f32,
+  volSteps: f32, shadowSteps: f32, densityMul: f32, emissMul: f32,
+  absorb: vec3f, isoLevel: f32,
+  bgTint: vec3f, exposure: f32,
+  paletteA: vec3f, targetW: f32,
+  paletteB: vec3f, targetH: f32,
+}
+fn boxIntersect(ro: vec3f, rd: vec3f, he: vec3f) -> vec2f {
+  let inv = 1.0 / rd;
+  let t0 = (-he - ro) * inv;  let t1 = (he - ro) * inv;
+  let tmin = min(t0, t1);     let tmax = max(t0, t1);
+  return vec2f(max(max(tmin.x, tmin.y), tmin.z), min(min(tmax.x, tmax.y), tmax.z));
+}
+fn aces(x: vec3f) -> vec3f {
+  let a = 2.51; let b = 0.03; let c = 2.43; let d = 0.59; let e = 0.14;
+  return clamp((x*(a*x + b)) / (x*(c*x + d) + e), vec3f(0.0), vec3f(1.0));
+}
+fn hash13(p3in: vec3f) -> f32 {
+  var p3 = fract(p3in * 0.1031);
+  p3 += dot(p3, p3.zyx + 31.32);
+  return fract((p3.x + p3.y) * p3.z);
+}
+@vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+  var p = array<vec2f, 3>(vec2f(-1.0, -3.0), vec2f(3.0, 1.0), vec2f(-1.0, 1.0));
+  return vec4f(p[vi], 0.0, 1.0);
+}
+`;
+
+// ===== WGSL-RENDER =====
+const WGSL_RAYTRACE = /* wgsl */`
+__COMMON__
+@group(0) @binding(0) var<uniform> u: RenderU;
+@group(0) @binding(1) var sVol: sampler;
+@group(0) @binding(2) var dyeT: texture_3d<f32>;
+@group(0) @binding(3) var causticT: texture_2d<f32>;
+
+fn envColor(rd: vec3f) -> vec3f {
+  var c = mix(vec3f(0.012, 0.014, 0.022), vec3f(0.10, 0.12, 0.18), smoothstep(-0.4, 0.8, rd.y));
+  c += pow(max(dot(rd, normalize(vec3f(0.5, 0.6, -0.3))), 0.0), 40.0) * vec3f(0.30, 0.22, 0.14);
+  c += pow(max(dot(rd, normalize(vec3f(-0.7, 0.3, 0.4))), 0.0), 40.0) * vec3f(0.10, 0.14, 0.22);
+  c += pow(max(dot(rd, -u.lightDir), 0.0), 600.0) * u.lightIntensity * 0.4 * vec3f(1.0, 0.95, 0.85);
+  return c * u.bgTint;
+}
+
+fn blackbody(tIn: f32) -> vec3f {       // 0..~1.5: dark red -> orange -> yellow-white
+  let t = max(tIn, 0.0);
+  return vec3f(
+    smoothstep(0.0, 0.25, t) * 1.6,
+    smoothstep(0.18, 0.75, t) * 1.45,
+    smoothstep(0.45, 1.1, t) * 1.2
+  ) * t * t;
+}
+
+// VOLUME HOOK — single scattering with per-channel Beer-Lambert + shadow march toward the light.
+// Returns rgb = in-scattered light, a = mean transmittance along [t0, t1]. sScale scales quality
+// for secondary rays (floor reflections).
+fn volumeContrib(ro: vec3f, rd: vec3f, t0: f32, t1: f32, fragXY: vec2f, sScale: f32) -> vec4f {
+  let steps = max(u.volSteps * sScale, 16.0);
+  let stepLen = (t1 - t0) / steps;
+  var t = t0 + stepLen * hash13(vec3f(fragXY, u.time));
+  var Tr = vec3f(1.0);
+  var col = vec3f(0.0);
+  let shSteps = max(u.shadowSteps * sScale, 8.0);
+  for (var i = 0; i < i32(steps); i++) {
+    if (t > t1 || max(Tr.x, max(Tr.y, Tr.z)) < 0.01) { break; }
+    let pos = ro + rd * t;
+    let s = textureSampleLevel(dyeT, sVol, pos + 0.5, 0.0);
+    let sigma = s.rgb * u.densityMul;
+    if (sigma.x + sigma.y + sigma.z > 0.003) {
+      var Tl = vec3f(1.0);
+      let lEnd = boxIntersect(pos, -u.lightDir, vec3f(0.5)).y;
+      let ls = lEnd / shSteps;
+      var lt = ls * 0.5;
+      for (var j = 0; j < i32(shSteps); j++) {
+        let sp = pos - u.lightDir * lt;
+        Tl *= exp(-textureSampleLevel(dyeT, sVol, sp + 0.5, 0.0).rgb * u.densityMul * ls);
+        if (max(Tl.x, max(Tl.y, Tl.z)) < 0.02) { break; }
+        lt += ls;
+      }
+      let albedo = s.rgb / (max(s.r, max(s.g, s.b)) + 1e-4);
+      let inscatter = albedo * (Tl * u.lightIntensity * 0.4 + vec3f(0.10) + (u.paletteA + u.paletteB) * 0.06);
+      col += Tr * inscatter * (1.0 - exp(-sigma * stepLen));
+      col += Tr * blackbody(s.a) * (u.emissMul * stepLen) * select(0.0, 1.0, u.mode > 0.5);
+      Tr *= exp(-sigma * stepLen);
+    }
+    t += stepLen;
+  }
+  return vec4f(col, dot(Tr, vec3f(1.0 / 3.0)));
+}
+
+fn shadeFloor(ro: vec3f, rd: vec3f, t: f32) -> vec3f {
+  let fp = ro + rd * t;
+  let cosi = max(-rd.y, 0.0);
+  let fres = 0.04 + 0.5 * pow(1.0 - cosi, 5.0);
+  let rr = reflect(rd, vec3f(0.0, 1.0, 0.0));
+  let fade = exp(-0.45 * length(fp.xz));
+  var fc = vec3f(0.015) + envColor(rr) * fres * fade;
+  fc += pow(max(dot(rr, -u.lightDir), 0.0), 200.0) * u.lightIntensity * 0.05 * fade;
+  if (u.mode > 1.5) {   // caustics from the water surface
+    let cuv = (fp.xz + vec2f(1.6)) / 3.2;
+    let c = textureSampleLevel(causticT, sVol, cuv, 0.0).r;
+    let mask = smoothstep(0.66, 0.5, max(abs(fp.x), abs(fp.z)));
+    fc *= mix(1.0, clamp(pow(max(c, 0.0), 1.5) * 1.4, 0.0, 3.0), mask);
+  }
+  return fc;
+}
+
+fn dAt(p: vec3f) -> f32 { return textureSampleLevel(dyeT, sVol, p + 0.5, 0.0).r; }
+
+// Water isosurface: march to the u.isoLevel crossing, bisect, shade with Fresnel
+// reflection + refraction with Beer-Lambert absorption. Returns rgb, a = transmittance.
+fn waterContrib(ro: vec3f, rd: vec3f, t0: f32, t1: f32, fragXY: vec2f, sScale: f32) -> vec4f {
+  let steps = max(u.volSteps * sScale, 24.0);
+  let stepLen = (t1 - t0) / steps;
+  var t = t0 + stepLen * hash13(vec3f(fragXY, u.time));
+  var prevT = t0;
+  var hit = -1.0;
+  for (var i = 0; i < i32(steps); i++) {
+    if (t > t1) { break; }
+    if (dAt(ro + rd * t) > u.isoLevel) { hit = t; break; }
+    prevT = t;
+    t += stepLen;
+  }
+  if (hit < 0.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+  var a = prevT; var b = hit;
+  for (var j = 0; j < 4; j++) {
+    let m = 0.5 * (a + b);
+    if (dAt(ro + rd * m) > u.isoLevel) { b = m; } else { a = m; }
+  }
+  let hp = ro + rd * b;
+  let e = 1.5 / 128.0;
+  var n = vec3f(
+    dAt(hp - vec3f(e, 0.0, 0.0)) - dAt(hp + vec3f(e, 0.0, 0.0)),
+    dAt(hp - vec3f(0.0, e, 0.0)) - dAt(hp + vec3f(0.0, e, 0.0)),
+    dAt(hp - vec3f(0.0, 0.0, e)) - dAt(hp + vec3f(0.0, 0.0, e)));
+  let nl = length(n);
+  if (nl < 1e-5) { n = vec3f(0.0, 1.0, 0.0); } else { n = n / nl; }
+  let F = 0.02 + 0.98 * pow(1.0 - max(dot(-rd, n), 0.0), 5.0);
+  var refl = envColor(reflect(rd, n));
+  refl += pow(max(dot(reflect(rd, n), -u.lightDir), 0.0), 240.0) * u.lightIntensity * vec3f(0.5, 0.49, 0.45);
+  var rdir = refract(rd, n, 0.752);
+  if (length(rdir) < 0.5) { rdir = reflect(rd, n); }       // total internal reflection
+  let exitT = boxIntersect(hp, rdir, vec3f(0.5)).y;
+  var depth = 0.0;
+  let rs = max(exitT, 0.01) / 24.0;
+  for (var j2 = 0; j2 < 24; j2++) {
+    if (dAt(hp + rdir * ((f32(j2) + 0.5) * rs)) > u.isoLevel) { depth += rs; }
+  }
+  let absorbed = exp(-u.absorb * depth * 6.0);
+  var refrCol = envColor(rdir);
+  if (rdir.y < -1e-3) {
+    let ft = (${FLOOR_Y} - hp.y) / rdir.y;
+    refrCol = shadeFloor(hp, rdir, ft);
+  }
+  // subsurface: light scattered back out of the deep water instead of pure extinction
+  let deepCol = (vec3f(1.0) - clamp(u.absorb / 8.0, vec3f(0.0), vec3f(1.0))) * (u.lightIntensity * 0.045);
+  let body = refrCol * absorbed + deepCol * (vec3f(1.0) - absorbed);
+  let col = body * (1.0 - F) + refl * F;
+  return vec4f(col, 0.0);
+}
+
+@fragment fn fs(@builtin(position) fragPos: vec4f) -> @location(0) vec4f {
+  let ndc = vec2f((fragPos.x / u.targetW) * 2.0 - 1.0, 1.0 - (fragPos.y / u.targetH) * 2.0);
+  let rd = normalize(u.camFwd + ndc.x * u.aspect * u.fovTan * u.camRight + ndc.y * u.fovTan * u.camUp);
+  let ro = u.camPos;
+
+  var tFloor = 1e30;
+  if (rd.y < -1e-4) { tFloor = (${FLOOR_Y} - ro.y) / rd.y; }
+  var bg = envColor(rd);
+  if (tFloor < 1e30) {
+    bg = shadeFloor(ro, rd, tFloor);
+    // raytraced reflection of the fluid in the glossy floor
+    let fp = ro + rd * tFloor;
+    let rr = vec3f(rd.x, -rd.y, rd.z);
+    let bi2 = boxIntersect(fp, rr, vec3f(0.5));
+    if (bi2.x < bi2.y && bi2.y > 0.0) {
+      let fres = 0.04 + 0.5 * pow(1.0 - max(-rd.y, 0.0), 5.0);
+      let fade = exp(-0.45 * length(fp.xz));
+      var vol2 = vec4f(0.0);
+      if (u.mode > 1.5) { vol2 = waterContrib(fp, rr, max(bi2.x, 0.0), bi2.y, fragPos.xy, 0.5); }
+      else { vol2 = volumeContrib(fp, rr, max(bi2.x, 0.0), bi2.y, fragPos.xy, 0.5); }
+      bg += vol2.rgb * fres * fade * 2.0;
+    }
+  }
+
+  var col = bg;
+  let bi = boxIntersect(ro, rd, vec3f(0.5));
+  if (bi.x < bi.y && bi.y > 0.0 && bi.x < tFloor) {
+    let tIn = max(bi.x, 0.0);
+    // fluid volume (the bounding box itself is invisible)
+    var vol = vec4f(0.0);
+    if (u.mode > 1.5) { vol = waterContrib(ro, rd, tIn, bi.y, fragPos.xy, 1.0); }
+    else { vol = volumeContrib(ro, rd, tIn, bi.y, fragPos.xy, 1.0); }
+    col = vol.rgb + col * vol.a;
+  }
+
+  return vec4f(col, 1.0);   // linear HDR; tonemap happens in the post chain
+}
+`.replace('__COMMON__', WGSL_COMMON);
+
+// ===== WGSL-POST (bloom + tonemap) =====
+const WGSL_POST = /* wgsl */`
+__COMMON__
+struct PostU { bloomAmount: f32, exposure: f32, time: f32, _p: f32 }
+struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
+@vertex fn vsuv(@builtin(vertex_index) vi: u32) -> VOut {
+  var p = array<vec2f, 3>(vec2f(-1.0, -3.0), vec2f(3.0, 1.0), vec2f(-1.0, 1.0));
+  var o: VOut;
+  o.pos = vec4f(p[vi], 0.0, 1.0);
+  o.uv = vec2f(p[vi].x * 0.5 + 0.5, 1.0 - (p[vi].y * 0.5 + 0.5));
+  return o;
+}
+@group(0) @binding(0) var sl: sampler;
+@group(0) @binding(1) var srcT: texture_2d<f32>;
+@group(0) @binding(2) var bloomT: texture_2d<f32>;
+@group(0) @binding(3) var<uniform> pu: PostU;
+
+fn downsample13(uv: vec2f) -> vec3f {   // Jimenez 13-tap
+  let ts = 1.0 / vec2f(textureDimensions(srcT));
+  let c  = textureSample(srcT, sl, uv).rgb;
+  let i0 = textureSample(srcT, sl, uv + ts * vec2f(-1.0, -1.0)).rgb;
+  let i1 = textureSample(srcT, sl, uv + ts * vec2f( 1.0, -1.0)).rgb;
+  let i2 = textureSample(srcT, sl, uv + ts * vec2f(-1.0,  1.0)).rgb;
+  let i3 = textureSample(srcT, sl, uv + ts * vec2f( 1.0,  1.0)).rgb;
+  let o0 = textureSample(srcT, sl, uv + ts * vec2f(-2.0, -2.0)).rgb;
+  let o1 = textureSample(srcT, sl, uv + ts * vec2f( 0.0, -2.0)).rgb;
+  let o2 = textureSample(srcT, sl, uv + ts * vec2f( 2.0, -2.0)).rgb;
+  let o3 = textureSample(srcT, sl, uv + ts * vec2f(-2.0,  0.0)).rgb;
+  let o4 = textureSample(srcT, sl, uv + ts * vec2f( 2.0,  0.0)).rgb;
+  let o5 = textureSample(srcT, sl, uv + ts * vec2f(-2.0,  2.0)).rgb;
+  let o6 = textureSample(srcT, sl, uv + ts * vec2f( 0.0,  2.0)).rgb;
+  let o7 = textureSample(srcT, sl, uv + ts * vec2f( 2.0,  2.0)).rgb;
+  var s = (i0 + i1 + i2 + i3) * 0.125;
+  s += (o0 + o1 + o3 + c) * 0.03125;
+  s += (o1 + o2 + c + o4) * 0.03125;
+  s += (o3 + c + o5 + o6) * 0.03125;
+  s += (c + o4 + o6 + o7) * 0.03125;
+  return s;
+}
+@fragment fn fsDown(in: VOut) -> @location(0) vec4f {
+  return vec4f(downsample13(in.uv), 1.0);
+}
+@fragment fn fsDownFirst(in: VOut) -> @location(0) vec4f {
+  var s = downsample13(in.uv);
+  s = max(s - vec3f(1.0), vec3f(0.0)) * (s / (s + vec3f(1.0)));   // soft threshold
+  return vec4f(s, 1.0);
+}
+@fragment fn fsUp(in: VOut) -> @location(0) vec4f {   // 9-tap tent, target uses additive blend
+  let ts = 1.0 / vec2f(textureDimensions(srcT));
+  var s = textureSample(srcT, sl, in.uv).rgb * 4.0;
+  s += textureSample(srcT, sl, in.uv + ts * vec2f(-1.0,  0.0)).rgb * 2.0;
+  s += textureSample(srcT, sl, in.uv + ts * vec2f( 1.0,  0.0)).rgb * 2.0;
+  s += textureSample(srcT, sl, in.uv + ts * vec2f( 0.0, -1.0)).rgb * 2.0;
+  s += textureSample(srcT, sl, in.uv + ts * vec2f( 0.0,  1.0)).rgb * 2.0;
+  s += textureSample(srcT, sl, in.uv + ts * vec2f(-1.0, -1.0)).rgb;
+  s += textureSample(srcT, sl, in.uv + ts * vec2f( 1.0, -1.0)).rgb;
+  s += textureSample(srcT, sl, in.uv + ts * vec2f(-1.0,  1.0)).rgb;
+  s += textureSample(srcT, sl, in.uv + ts * vec2f( 1.0,  1.0)).rgb;
+  return vec4f(s / 16.0, 1.0);
+}
+@fragment fn fsTone(in: VOut) -> @location(0) vec4f {
+  let hdrC = textureSample(srcT, sl, in.uv).rgb;
+  let bl = textureSample(bloomT, sl, in.uv).rgb;
+  var c = hdrC + bl * pu.bloomAmount;
+  c = aces(c * pu.exposure);
+  c = pow(c, vec3f(1.0 / 2.2));
+  c += vec3f((hash13(vec3f(in.pos.xy, pu.time)) - 0.5) / 255.0);   // dither
+  return vec4f(c, 1.0);
+}
+`.replace('__COMMON__', WGSL_COMMON);
+
+// ===== WGSL-INK =====
+const WGSL_SIMU = /* wgsl */`
+struct SimU {
+  dt: f32, time: f32, invN: f32, jacobiAlpha: f32,
+  vorticity: f32, buoyancy: f32, cooling: f32, dyeDiss: f32,
+  velDamp: f32, splatActive: f32, brushRadius: f32, brushStrength: f32,
+  splatPos: vec3f, splatTemp: f32,
+  splatDir: vec3f, _p0: f32,
+  splatColor: vec3f, _p1: f32,
+}
+`;
+
+function inkShaders(N) {
+  const G = `if (any(gid >= vec3u(${N}u))) { return; }`;
+  const advectVel = /* wgsl */`
+${WGSL_SIMU}
+@group(0) @binding(0) var<uniform> u: SimU;
+@group(0) @binding(1) var sLin: sampler;
+@group(0) @binding(2) var velR: texture_3d<f32>;
+@group(0) @binding(3) var velW: texture_storage_3d<rgba16float, write>;
+@compute @workgroup_size(4,4,4) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  ${G}
+  let p = (vec3f(gid) + 0.5) * u.invN;
+  let vel = textureSampleLevel(velR, sLin, p, 0.0).xyz;
+  let pBack = p - vel * u.dt;
+  let vBack = textureSampleLevel(velR, sLin, pBack, 0.0).xyz;
+  let pFwd = pBack + vBack * u.dt;
+  var v = vBack + 0.5 * (vel - textureSampleLevel(velR, sLin, pFwd, 0.0).xyz);
+  var lo = vec3f(1e9); var hi = vec3f(-1e9);
+  let c = vec3i(pBack * f32(${N}) - 0.5);
+  for (var dz = 0; dz < 2; dz++) { for (var dy = 0; dy < 2; dy++) { for (var dx = 0; dx < 2; dx++) {
+    let s = textureLoad(velR, clamp(c + vec3i(dx, dy, dz), vec3i(0), vec3i(${N - 1})), 0).xyz;
+    lo = min(lo, s); hi = max(hi, s);
+  }}}
+  v = clamp(v, lo, hi) * max(0.0, 1.0 - u.velDamp * u.dt);
+  textureStore(velW, vec3i(gid), vec4f(v, 0.0));
+}`;
+  const advectDye = /* wgsl */`
+${WGSL_SIMU}
+@group(0) @binding(0) var<uniform> u: SimU;
+@group(0) @binding(1) var sLin: sampler;
+@group(0) @binding(2) var velR: texture_3d<f32>;
+@group(0) @binding(3) var dyeR: texture_3d<f32>;
+@group(0) @binding(4) var dyeW: texture_storage_3d<rgba16float, write>;
+@compute @workgroup_size(4,4,4) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  ${G}
+  let p = (vec3f(gid) + 0.5) * u.invN;
+  let vel = textureSampleLevel(velR, sLin, p, 0.0).xyz;
+  let pBack = p - vel * u.dt;
+  let dBack = textureSampleLevel(dyeR, sLin, pBack, 0.0);
+  let vBack = textureSampleLevel(velR, sLin, pBack, 0.0).xyz;
+  let pFwd = pBack + vBack * u.dt;
+  let dHere = textureSampleLevel(dyeR, sLin, p, 0.0);
+  var dn = dBack + 0.5 * (dHere - textureSampleLevel(dyeR, sLin, pFwd, 0.0));
+  var lo = vec4f(1e9); var hi = vec4f(-1e9);
+  let c = vec3i(pBack * f32(${N}) - 0.5);
+  for (var dz = 0; dz < 2; dz++) { for (var dy = 0; dy < 2; dy++) { for (var dx = 0; dx < 2; dx++) {
+    let s = textureLoad(dyeR, clamp(c + vec3i(dx, dy, dz), vec3i(0), vec3i(${N - 1})), 0);
+    lo = min(lo, s); hi = max(hi, s);
+  }}}
+  dn = clamp(dn, lo, hi);
+  let rgb = max(dn.rgb * (1.0 - u.dyeDiss * u.dt), vec3f(0.0));
+  let temp = dn.a * exp(-u.cooling * u.dt);
+  textureStore(dyeW, vec3i(gid), vec4f(rgb, temp));
+}`;
+  const splatBody = (scaleByDt) => /* wgsl */`
+${WGSL_SIMU}
+@group(0) @binding(0) var<uniform> u: SimU;
+@group(0) @binding(1) var velR: texture_3d<f32>;
+@group(0) @binding(2) var dyeR: texture_3d<f32>;
+@group(0) @binding(3) var velW: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(4) var dyeW: texture_storage_3d<rgba16float, write>;
+@compute @workgroup_size(4,4,4) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  ${G}
+  let pw = (vec3f(gid) + 0.5) * u.invN - 0.5;
+  let dd = pw - u.splatPos;
+  let g = exp(-dot(dd, dd) / (u.brushRadius * u.brushRadius));
+  let vOld = textureLoad(velR, vec3i(gid), 0).xyz;
+  let dOld = textureLoad(dyeR, vec3i(gid), 0);
+  ${scaleByDt
+    ? `textureStore(velW, vec3i(gid), vec4f(vOld + u.splatDir * (u.brushStrength * g * u.dt), 0.0));
+       textureStore(dyeW, vec3i(gid), dOld + vec4f(u.splatColor * (g * 4.0 * u.dt), u.splatTemp * g * u.dt));`
+    : `textureStore(velW, vec3i(gid), vec4f(vOld + u.splatDir * g, 0.0));
+       textureStore(dyeW, vec3i(gid), dOld + vec4f(u.splatColor * g, u.splatTemp * g));`}
+}`;
+  const clearInk = /* wgsl */`
+@group(0) @binding(0) var velW: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(1) var dyeW: texture_storage_3d<rgba16float, write>;
+@compute @workgroup_size(4,4,4) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  ${G}
+  textureStore(velW, vec3i(gid), vec4f(0.0));
+  textureStore(dyeW, vec3i(gid), vec4f(0.0));
+}`;
+  const NN = N * N, NNN = N * N * N;
+  const numWG = Math.ceil(NNN / 256);
+  const curl = /* wgsl */`
+@group(0) @binding(0) var velR: texture_3d<f32>;
+@group(0) @binding(1) var curlW: texture_storage_3d<rgba16float, write>;
+fn V(c: vec3i) -> vec3f { return textureLoad(velR, clamp(c, vec3i(0), vec3i(${N - 1})), 0).xyz; }
+@compute @workgroup_size(4,4,4) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  ${G}
+  let id = vec3i(gid);
+  let X = vec3i(1, 0, 0); let Y = vec3i(0, 1, 0); let Z = vec3i(0, 0, 1);
+  let dwdy = (V(id + Y).z - V(id - Y).z) * 0.5;
+  let dvdz = (V(id + Z).y - V(id - Z).y) * 0.5;
+  let dudz = (V(id + Z).x - V(id - Z).x) * 0.5;
+  let dwdx = (V(id + X).z - V(id - X).z) * 0.5;
+  let dvdx = (V(id + X).y - V(id - X).y) * 0.5;
+  let dudy = (V(id + Y).x - V(id - Y).x) * 0.5;
+  let c = vec3f(dwdy - dvdz, dudz - dwdx, dvdx - dudy);
+  textureStore(curlW, id, vec4f(c, length(c)));
+}`;
+  const forces = /* wgsl */`
+${WGSL_SIMU}
+@group(0) @binding(0) var<uniform> u: SimU;
+@group(0) @binding(1) var velR: texture_3d<f32>;
+@group(0) @binding(2) var curlR: texture_3d<f32>;
+@group(0) @binding(3) var dyeR: texture_3d<f32>;
+@group(0) @binding(4) var velW: texture_storage_3d<rgba16float, write>;
+fn CW(c: vec3i) -> f32 { return textureLoad(curlR, clamp(c, vec3i(0), vec3i(${N - 1})), 0).w; }
+@compute @workgroup_size(4,4,4) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  ${G}
+  let id = vec3i(gid);
+  let X = vec3i(1, 0, 0); let Y = vec3i(0, 1, 0); let Z = vec3i(0, 0, 1);
+  var v = textureLoad(velR, id, 0).xyz;
+  let gradW = vec3f(CW(id + X) - CW(id - X), CW(id + Y) - CW(id - Y), CW(id + Z) - CW(id - Z)) * 0.5;
+  let Nv = gradW / (length(gradW) + 1e-5);
+  let cu = textureLoad(curlR, id, 0).xyz;
+  let temp = textureLoad(dyeR, id, 0).a;
+  v += (u.vorticity * cross(Nv, cu) + vec3f(0.0, u.buoyancy * temp, 0.0)) * u.dt;
+  textureStore(velW, id, vec4f(v, 0.0));
+}`;
+  const divergence = /* wgsl */`
+@group(0) @binding(0) var velR: texture_3d<f32>;
+@group(0) @binding(1) var divW: texture_storage_3d<r32float, write>;
+fn V(c: vec3i) -> vec3f { return textureLoad(velR, clamp(c, vec3i(0), vec3i(${N - 1})), 0).xyz; }
+@compute @workgroup_size(4,4,4) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  ${G}
+  let id = vec3i(gid);
+  let X = vec3i(1, 0, 0); let Y = vec3i(0, 1, 0); let Z = vec3i(0, 0, 1);
+  let div = 0.5 * ((V(id + X).x - V(id - X).x) + (V(id + Y).y - V(id - Y).y) + (V(id + Z).z - V(id - Z).z));
+  textureStore(divW, id, vec4f(div, 0.0, 0.0, 0.0));
+}`;
+  const jacobi = /* wgsl */`
+@group(0) @binding(0) var presR: texture_3d<f32>;
+@group(0) @binding(1) var divR: texture_3d<f32>;
+@group(0) @binding(2) var presW: texture_storage_3d<r32float, write>;
+fn P(c: vec3i) -> f32 { return textureLoad(presR, clamp(c, vec3i(0), vec3i(${N - 1})), 0).x; }
+@compute @workgroup_size(4,4,4) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  ${G}
+  let id = vec3i(gid);
+  let X = vec3i(1, 0, 0); let Y = vec3i(0, 1, 0); let Z = vec3i(0, 0, 1);
+  let div = textureLoad(divR, id, 0).x;
+  let pNew = (P(id + X) + P(id - X) + P(id + Y) + P(id - Y) + P(id + Z) + P(id - Z) - div) / 6.0;
+  textureStore(presW, id, vec4f(pNew, 0.0, 0.0, 0.0));
+}`;
+  const project = /* wgsl */`
+@group(0) @binding(0) var velR: texture_3d<f32>;
+@group(0) @binding(1) var presR: texture_3d<f32>;
+@group(0) @binding(2) var velW: texture_storage_3d<rgba16float, write>;
+fn P(c: vec3i) -> f32 { return textureLoad(presR, clamp(c, vec3i(0), vec3i(${N - 1})), 0).x; }
+@compute @workgroup_size(4,4,4) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  ${G}
+  let id = vec3i(gid);
+  let X = vec3i(1, 0, 0); let Y = vec3i(0, 1, 0); let Z = vec3i(0, 0, 1);
+  let grad = 0.5 * vec3f(P(id + X) - P(id - X), P(id + Y) - P(id - Y), P(id + Z) - P(id - Z));
+  var v = textureLoad(velR, id, 0).xyz - grad;
+  if (gid.x == 0u && v.x < 0.0) { v.x = 0.0; }
+  if (gid.x == ${N}u - 1u && v.x > 0.0) { v.x = 0.0; }
+  if (gid.y == 0u && v.y < 0.0) { v.y = 0.0; }
+  if (gid.y == ${N}u - 1u && v.y > 0.0) { v.y = 0.0; }
+  if (gid.z == 0u && v.z < 0.0) { v.z = 0.0; }
+  if (gid.z == ${N}u - 1u && v.z > 0.0) { v.z = 0.0; }
+  textureStore(velW, id, vec4f(v, 0.0));
+}`;
+  const reduce1 = /* wgsl */`
+@group(0) @binding(0) var divR: texture_3d<f32>;
+@group(0) @binding(1) var<storage, read_write> partials: array<f32>;
+var<workgroup> sh: array<f32, 256>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u,
+    @builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wid: vec3u) {
+  var v = 0.0;
+  let idx = gid.x;
+  if (idx < ${NNN}u) {
+    let k = idx / ${NN}u; let r = idx % ${NN}u;
+    let dv = textureLoad(divR, vec3i(i32(r % ${N}u), i32(r / ${N}u), i32(k)), 0).x;
+    v = dv * dv;
+  }
+  sh[li] = v;
+  workgroupBarrier();
+  var s = 128u;
+  while (s > 0u) { if (li < s) { sh[li] += sh[li + s]; } workgroupBarrier(); s = s >> 1u; }
+  if (li == 0u) { partials[wid.x] = sh[0]; }
+}`;
+  const reduce2 = /* wgsl */`
+@group(0) @binding(0) var<storage, read> partials: array<f32>;
+@group(0) @binding(1) var<storage, read_write> outBuf: array<f32>;
+var<workgroup> sh: array<f32, 256>;
+@compute @workgroup_size(256) fn main(@builtin(local_invocation_index) li: u32) {
+  var s = 0.0;
+  var i = li;
+  while (i < ${numWG}u) { s += partials[i]; i += 256u; }
+  sh[li] = s;
+  workgroupBarrier();
+  var st = 128u;
+  while (st > 0u) { if (li < st) { sh[li] += sh[li + st]; } workgroupBarrier(); st = st >> 1u; }
+  if (li == 0u) { outBuf[0] = sh[0]; }
+}`;
+  return { advectVel, advectDye, splat: splatBody(true), initSphere: splatBody(false), clearInk,
+           curl, forces, divergence, jacobi, project, reduce1, reduce2, numWG };
+}
+
+// ===== WGSL-WATER =====
+const WGSL_WATERU = /* wgsl */`
+struct WaterU {
+  dt: f32, time: f32, flipBlend: f32, gravity: f32,
+  gravDir: vec3f, mouseActive: f32,
+  mouseOrigin: vec3f, brushRadius: f32,
+  mouseDir: vec3f, brushStrength: f32,
+  mouseVel: vec3f, pourActive: f32,
+  pourPos: vec3f, pourCursor: f32,
+  restDens: f32, densK: f32, _w0: f32, _w1: f32,
+}
+const FIX: f32 = 65536.0;
+`;
+
+function waterShaders(N, P) {
+  const NU = (N + 1) * N * N, NV = N * (N + 1) * N, NW = N * N * (N + 1), NC = N * N * N;
+  const IDX = /* wgsl */`
+fn uIdx(x: i32, y: i32, z: i32) -> i32 { return x + y * ${N + 1} + z * ${(N + 1) * N}; }
+fn vIdx(x: i32, y: i32, z: i32) -> i32 { return x + y * ${N} + z * ${N * (N + 1)}; }
+fn wIdx(x: i32, y: i32, z: i32) -> i32 { return x + y * ${N} + z * ${N * N}; }
+fn cIdx(x: i32, y: i32, z: i32) -> i32 { return x + y * ${N} + z * ${N * N}; }
+`;
+  const clearGrid = /* wgsl */`
+@group(0) @binding(0) var<storage, read_write> au: array<atomic<i32>>;
+@group(0) @binding(1) var<storage, read_write> wu: array<atomic<i32>>;
+@group(0) @binding(2) var<storage, read_write> av: array<atomic<i32>>;
+@group(0) @binding(3) var<storage, read_write> wv: array<atomic<i32>>;
+@group(0) @binding(4) var<storage, read_write> aw: array<atomic<i32>>;
+@group(0) @binding(5) var<storage, read_write> ww: array<atomic<i32>>;
+@group(0) @binding(6) var<storage, read_write> cnt: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read_write> massC: array<atomic<i32>>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i < ${NU}u) { atomicStore(&au[i], 0); atomicStore(&wu[i], 0); }
+  if (i < ${NV}u) { atomicStore(&av[i], 0); atomicStore(&wv[i], 0); }
+  if (i < ${NW}u) { atomicStore(&aw[i], 0); atomicStore(&ww[i], 0); }
+  if (i < ${NC}u) { atomicStore(&cnt[i], 0u); atomicStore(&massC[i], 0); }
+}`;
+  const scatter = (A, W, idxFn, off, cmax, comp) => /* wgsl */`
+  {
+    let gpc = gp - vec3f(${off});
+    let base = clamp(vec3i(floor(gpc)), vec3i(0), vec3i(${cmax}));
+    let f = clamp(gpc - vec3f(base), vec3f(0.0), vec3f(1.0));
+    for (var dz = 0; dz < 2; dz++) { for (var dy = 0; dy < 2; dy++) { for (var dx = 0; dx < 2; dx++) {
+      let n = clamp(base + vec3i(dx, dy, dz), vec3i(0), vec3i(${cmax}));
+      let w = abs(f.x - f32(1 - dx)) * abs(f.y - f32(1 - dy)) * abs(f.z - f32(1 - dz));
+      atomicAdd(&${A}[${idxFn}(n.x, n.y, n.z)], i32(v.${comp} * w * FIX));
+      atomicAdd(&${W}[${idxFn}(n.x, n.y, n.z)], i32(w * FIX));
+    }}}
+  }`;
+  const p2g = /* wgsl */`
+${WGSL_WATERU}
+${IDX}
+@group(0) @binding(0) var<storage, read> posB: array<vec4f>;
+@group(0) @binding(1) var<storage, read> velB: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> au: array<atomic<i32>>;
+@group(0) @binding(3) var<storage, read_write> wu: array<atomic<i32>>;
+@group(0) @binding(4) var<storage, read_write> av: array<atomic<i32>>;
+@group(0) @binding(5) var<storage, read_write> wv: array<atomic<i32>>;
+@group(0) @binding(6) var<storage, read_write> aw: array<atomic<i32>>;
+@group(0) @binding(7) var<storage, read_write> ww: array<atomic<i32>>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${P}u) { return; }
+  let gp = (posB[i].xyz + vec3f(0.5)) * ${N}.0;
+  let v = velB[i].xyz;
+  ${scatter('au', 'wu', 'uIdx', '0.0, 0.5, 0.5', `${N}, ${N - 1}, ${N - 1}`, 'x')}
+  ${scatter('av', 'wv', 'vIdx', '0.5, 0.0, 0.5', `${N - 1}, ${N}, ${N - 1}`, 'y')}
+  ${scatter('aw', 'ww', 'wIdx', '0.5, 0.5, 0.0', `${N - 1}, ${N - 1}, ${N}`, 'z')}
+}`;
+  const pCount = /* wgsl */`
+${WGSL_WATERU}
+${IDX}
+@group(0) @binding(0) var<storage, read> posB: array<vec4f>;
+@group(0) @binding(1) var<storage, read_write> cnt: array<atomic<u32>>;
+@group(0) @binding(2) var<storage, read_write> massC: array<atomic<i32>>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${P}u) { return; }
+  let gp = (posB[i].xyz + vec3f(0.5)) * ${N}.0;
+  let c = clamp(vec3i(gp), vec3i(0), vec3i(${N - 1}));
+  atomicAdd(&cnt[cIdx(c.x, c.y, c.z)], 1u);
+  // trilinear mass scatter to cell centers (smooth density for drift compensation)
+  let gpc = gp - vec3f(0.5);
+  let base = clamp(vec3i(floor(gpc)), vec3i(0), vec3i(${N - 1}));
+  let f = clamp(gpc - vec3f(base), vec3f(0.0), vec3f(1.0));
+  for (var dz = 0; dz < 2; dz++) { for (var dy = 0; dy < 2; dy++) { for (var dx = 0; dx < 2; dx++) {
+    let n = clamp(base + vec3i(dx, dy, dz), vec3i(0), vec3i(${N - 1}));
+    let w = abs(f.x - f32(1 - dx)) * abs(f.y - f32(1 - dy)) * abs(f.z - f32(1 - dz));
+    atomicAdd(&massC[cIdx(n.x, n.y, n.z)], i32(w * FIX));
+  }}}
+}`;
+  const divCorrect = /* wgsl */`
+${WGSL_WATERU}
+@group(0) @binding(0) var<uniform> u: WaterU;
+@group(0) @binding(1) var<storage, read> cellType: array<u32>;
+@group(0) @binding(2) var<storage, read> massC: array<i32>;
+@group(0) @binding(3) var<storage, read_write> divB: array<f32>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${NC}u) { return; }
+  if (cellType[i] != 1u) { return; }
+  let dens = f32(massC[i]) / FIX;
+  divB[i] = divB[i] - u.densK * min(max(0.0, dens / u.restDens - 1.0), 1.5);
+}`;
+  const cellTypePass = /* wgsl */`
+@group(0) @binding(0) var<storage, read> cnt: array<u32>;
+@group(0) @binding(1) var<storage, read_write> cellType: array<u32>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${NC}u) { return; }
+  let z = i / ${N * N}u; let r = i % ${N * N}u; let y = r / ${N}u; let x = r % ${N}u;
+  let isWall = x == 0u || x == ${N - 1}u || y == 0u || y == ${N - 1}u || z == 0u || z == ${N - 1}u;
+  cellType[i] = select(select(0u, 1u, cnt[i] > 0u), 2u, isWall);
+}`;
+  const normalizeC = (SZ) => /* wgsl */`
+@group(0) @binding(0) var<storage, read> a: array<i32>;
+@group(0) @binding(1) var<storage, read> w: array<i32>;
+@group(0) @binding(2) var<storage, read_write> g: array<f32>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${SZ}u) { return; }
+  let wv = w[i];
+  g[i] = select(0.0, f32(a[i]) / f32(wv), wv != 0);
+}`;
+  // gravity is applied per PARTICLE (pGrav) so the grid only ever holds particle-sourced
+  // velocity and the projection sees all of it; boundC just enforces solid walls
+  const pGrav = /* wgsl */`
+${WGSL_WATERU}
+@group(0) @binding(0) var<uniform> u: WaterU;
+@group(0) @binding(1) var<storage, read_write> velB: array<vec4f>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${P}u) { return; }
+  velB[i] = vec4f(velB[i].xyz + u.gravDir * (u.gravity * u.dt), 0.0);
+}`;
+  const boundC = (SZ, axisExpr) => /* wgsl */`
+@group(0) @binding(0) var<storage, read_write> g: array<f32>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${SZ}u) { return; }
+  let face = ${axisExpr};
+  if (face <= 1u || face >= ${N - 1}u) { g[i] = 0.0; }
+}`;
+  const points = /* wgsl */`
+__COMMON__
+@group(0) @binding(0) var<uniform> u: RenderU;
+@group(0) @binding(1) var<storage, read> posB: array<vec4f>;
+struct POut { @builtin(position) pos: vec4f }
+@vertex fn vsP(@builtin(vertex_index) vi: u32) -> POut {
+  let p = posB[vi].xyz;
+  let rel = p - u.camPos;
+  let zc = dot(rel, u.camFwd);
+  var o: POut;
+  if (zc <= 0.05) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+  let xc = dot(rel, u.camRight); let yc = dot(rel, u.camUp);
+  o.pos = vec4f(xc / (zc * u.fovTan * u.aspect), yc / (zc * u.fovTan), 0.5, 1.0);
+  return o;
+}
+@fragment fn fsP() -> @location(0) vec4f { return vec4f(0.15, 0.7, 0.9, 1.0); }
+`.replace('__COMMON__', WGSL_COMMON);
+  const wdivergence = /* wgsl */`
+${IDX}
+@group(0) @binding(0) var<storage, read> cellType: array<u32>;
+@group(0) @binding(1) var<storage, read> gu: array<f32>;
+@group(0) @binding(2) var<storage, read> gv: array<f32>;
+@group(0) @binding(3) var<storage, read> gw: array<f32>;
+@group(0) @binding(4) var<storage, read_write> divB: array<f32>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${NC}u) { return; }
+  if (cellType[i] != 1u) { divB[i] = 0.0; return; }
+  let z = i32(i / ${N * N}u); let r = i % ${N * N}u; let y = i32(r / ${N}u); let x = i32(r % ${N}u);
+  divB[i] = gu[uIdx(x + 1, y, z)] - gu[uIdx(x, y, z)]
+          + gv[vIdx(x, y + 1, z)] - gv[vIdx(x, y, z)]
+          + gw[wIdx(x, y, z + 1)] - gw[wIdx(x, y, z)];
+}`;
+  // red-black Gauss-Seidel with over-relaxation: plain Jacobi needs O(depth^2) iterations to
+  // converge the hydrostatic (lowest) mode through a fluid column — SOR gets there in ~depth.
+  const sorC = (PARITY) => /* wgsl */`
+${IDX}
+@group(0) @binding(0) var<storage, read> cellType: array<u32>;
+@group(0) @binding(1) var<storage, read> divB: array<f32>;
+@group(0) @binding(2) var<storage, read_write> pres: array<f32>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${NC}u) { return; }
+  let z = i32(i / ${N * N}u); let r = i % ${N * N}u; let y = i32(r / ${N}u); let x = i32(r % ${N}u);
+  if ((x + y + z) % 2 != ${PARITY}) { return; }
+  if (cellType[i] != 1u) { pres[i] = 0.0; return; }
+  var sum = 0.0; var count = 0.0;
+  for (var n = 0; n < 6; n++) {
+    var c = vec3i(x, y, z);
+    if (n == 0) { c.x -= 1; } else if (n == 1) { c.x += 1; }
+    else if (n == 2) { c.y -= 1; } else if (n == 3) { c.y += 1; }
+    else if (n == 4) { c.z -= 1; } else { c.z += 1; }
+    let ct = cellType[cIdx(c.x, c.y, c.z)];
+    if (ct == 2u) { continue; }              // solid: Neumann (drop from stencil)
+    count += 1.0;                            // air: Dirichlet p=0 (counts, contributes nothing)
+    if (ct == 1u) { sum += pres[cIdx(c.x, c.y, c.z)]; }
+  }
+  let pNew = (sum - divB[i]) / max(count, 1.0);
+  pres[i] = mix(pres[i], pNew, 1.5);         // SOR omega (1.9 oscillates with moving free-surface stencils)
+}`;
+  const projC = (SZ, decode, idxA, idxB, bMax) => /* wgsl */`
+${IDX}
+@group(0) @binding(0) var<storage, read> cellType: array<u32>;
+@group(0) @binding(1) var<storage, read> presR: array<f32>;
+@group(0) @binding(2) var<storage, read_write> g: array<f32>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${SZ}u) { return; }
+  ${decode}
+  if (face == 0u || face == ${N}u) { g[i] = 0.0; return; }
+  let ia = ${idxA}; let ib = ${idxB};
+  let ca = cellType[ia]; let cb = cellType[ib];
+  if (ca == 2u || cb == 2u) { g[i] = 0.0; return; }
+  if (ca != 1u && cb != 1u) { return; }
+  let pa = select(0.0, presR[ia], ca == 1u);
+  let pb = select(0.0, presR[ib], cb == 1u);
+  g[i] = g[i] - (pb - pa);
+}`;
+  const gather = (fname, arr, off, cmax, idxFn) => /* wgsl */`
+fn ${fname}(gp: vec3f) -> f32 {
+  let gpc = gp - vec3f(${off});
+  let base = clamp(vec3i(floor(gpc)), vec3i(0), vec3i(${cmax}));
+  let f = clamp(gpc - vec3f(base), vec3f(0.0), vec3f(1.0));
+  var s = 0.0;
+  for (var dz = 0; dz < 2; dz++) { for (var dy = 0; dy < 2; dy++) { for (var dx = 0; dx < 2; dx++) {
+    let n = clamp(base + vec3i(dx, dy, dz), vec3i(0), vec3i(${cmax}));
+    let w = abs(f.x - f32(1 - dx)) * abs(f.y - f32(1 - dy)) * abs(f.z - f32(1 - dz));
+    s += ${arr}[${idxFn}(n.x, n.y, n.z)] * w;
+  }}}
+  return s;
+}`;
+  const offU = '0.0, 0.5, 0.5', offV = '0.5, 0.0, 0.5', offW = '0.5, 0.5, 0.0';
+  const cmU = `${N}, ${N - 1}, ${N - 1}`, cmV = `${N - 1}, ${N}, ${N - 1}`, cmW = `${N - 1}, ${N - 1}, ${N}`;
+  const g2p = /* wgsl */`
+${WGSL_WATERU}
+${IDX}
+@group(0) @binding(0) var<uniform> u: WaterU;
+@group(0) @binding(1) var<storage, read> posB: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> velB: array<vec4f>;
+@group(0) @binding(3) var<storage, read> gu: array<f32>;
+@group(0) @binding(4) var<storage, read> gv: array<f32>;
+@group(0) @binding(5) var<storage, read> gw: array<f32>;
+@group(0) @binding(6) var<storage, read> guOld: array<f32>;
+@group(0) @binding(7) var<storage, read> gvOld: array<f32>;
+@group(0) @binding(8) var<storage, read> gwOld: array<f32>;
+${gather('sU', 'gu', offU, cmU, 'uIdx')}
+${gather('sV', 'gv', offV, cmV, 'vIdx')}
+${gather('sW', 'gw', offW, cmW, 'wIdx')}
+${gather('sUo', 'guOld', offU, cmU, 'uIdx')}
+${gather('sVo', 'gvOld', offV, cmV, 'vIdx')}
+${gather('sWo', 'gwOld', offW, cmW, 'wIdx')}
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${P}u) { return; }
+  let gp = (posB[i].xyz + vec3f(0.5)) * ${N}.0;
+  let gNew = vec3f(sU(gp), sV(gp), sW(gp));
+  let gOld = vec3f(sUo(gp), sVo(gp), sWo(gp));
+  let vFlip = velB[i].xyz + (gNew - gOld);
+  velB[i] = vec4f(mix(gNew, vFlip, u.flipBlend), 0.0);
+}`;
+  const advect = /* wgsl */`
+${WGSL_WATERU}
+${IDX}
+@group(0) @binding(0) var<uniform> u: WaterU;
+@group(0) @binding(1) var<storage, read_write> posB: array<vec4f>;
+@group(0) @binding(2) var<storage, read> gu: array<f32>;
+@group(0) @binding(3) var<storage, read> gv: array<f32>;
+@group(0) @binding(4) var<storage, read> gw: array<f32>;
+${gather('sU', 'gu', offU, cmU, 'uIdx')}
+${gather('sV', 'gv', offV, cmV, 'vIdx')}
+${gather('sW', 'gw', offW, cmW, 'wIdx')}
+fn sampleGrid(p: vec3f) -> vec3f {
+  let gp = (p + vec3f(0.5)) * ${N}.0;
+  return vec3f(sU(gp), sV(gp), sW(gp));
+}
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${P}u) { return; }
+  let p0 = posB[i].xyz;
+  let v1 = sampleGrid(p0);
+  let mid = p0 + 0.5 * u.dt * v1;
+  var p = p0 + u.dt * sampleGrid(mid);
+  let m = ${(1.5 / N).toFixed(6)};
+  p = clamp(p, vec3f(-0.5 + m), vec3f(0.5 - m));
+  posB[i] = vec4f(p, posB[i].w);
+}`;
+  const mouseForce = /* wgsl */`
+${WGSL_WATERU}
+@group(0) @binding(0) var<uniform> u: WaterU;
+@group(0) @binding(1) var<storage, read> posB: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> velB: array<vec4f>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${P}u) { return; }
+  let p = posB[i].xyz;
+  let rel = p - u.mouseOrigin;
+  let t = clamp(dot(rel, u.mouseDir), 0.0, 3.0);
+  let d = length(rel - u.mouseDir * t);
+  let r2 = u.brushRadius * 2.0;
+  if (d < r2) {
+    let fall = 1.0 - d / r2;
+    var v = velB[i].xyz + u.mouseVel * (u.brushStrength * 0.25 * fall * u.dt);
+    let vl = length(v);
+    if (vl > 3.5) { v *= 3.5 / vl; }    // cap so a held brush can't detonate the pool
+    velB[i] = vec4f(v, 0.0);
+  }
+}`;
+  const posCorrect = /* wgsl */`
+${WGSL_WATERU}
+${IDX}
+@group(0) @binding(0) var<uniform> u: WaterU;
+@group(0) @binding(1) var<storage, read_write> posB: array<vec4f>;
+@group(0) @binding(2) var<storage, read> massC: array<i32>;
+fn densAt(p: vec3f) -> f32 {
+  let gpc = (p + vec3f(0.5)) * ${N}.0 - vec3f(0.5);
+  // clamp into the INTERIOR so solid wall cells (always empty) never fake a gradient
+  let base = clamp(vec3i(floor(gpc)), vec3i(1), vec3i(${N - 2}));
+  let f = clamp(gpc - vec3f(base), vec3f(0.0), vec3f(1.0));
+  var s = 0.0;
+  for (var dz = 0; dz < 2; dz++) { for (var dy = 0; dy < 2; dy++) { for (var dx = 0; dx < 2; dx++) {
+    let n = clamp(base + vec3i(dx, dy, dz), vec3i(1), vec3i(${N - 2}));
+    let w = abs(f.x - f32(1 - dx)) * abs(f.y - f32(1 - dy)) * abs(f.z - f32(1 - dz));
+    s += f32(massC[cIdx(n.x, n.y, n.z)]) / FIX * w;
+  }}}
+  return s;
+}
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${P}u) { return; }
+  var p = posB[i].xyz;
+  let ex = densAt(p) / u.restDens - 1.0;
+  if (ex <= 0.25) { return; }
+  let h = ${(1 / N).toFixed(6)};
+  let g = vec3f(
+    densAt(p + vec3f(h, 0.0, 0.0)) - densAt(p - vec3f(h, 0.0, 0.0)),
+    densAt(p + vec3f(0.0, h, 0.0)) - densAt(p - vec3f(0.0, h, 0.0)),
+    densAt(p + vec3f(0.0, 0.0, h)) - densAt(p - vec3f(0.0, 0.0, h)));
+  let gl = length(g);
+  if (gl < 1e-4) { return; }
+  p -= (g / gl) * (min(ex, 1.5) * ${(0.35 / N).toFixed(6)});
+  let m = ${(1.5 / N).toFixed(6)};
+  posB[i] = vec4f(clamp(p, vec3f(-0.5 + m), vec3f(0.5 - m)), posB[i].w);
+}`;
+  const DG = DENS_GRID, DG3 = DG * DG * DG;
+  const densNorm = 1.5 / (8 * Math.pow(N / DG, 3));   // rest-density water reads ~1.5
+  const densClear = /* wgsl */`
+@group(0) @binding(0) var<storage, read_write> densA: array<atomic<i32>>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x < ${DG3}u) { atomicStore(&densA[gid.x], 0); }
+}`;
+  const densSplat = /* wgsl */`
+${WGSL_WATERU}
+@group(0) @binding(0) var<storage, read> posB: array<vec4f>;
+@group(0) @binding(1) var<storage, read_write> densA: array<atomic<i32>>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${P}u) { return; }
+  let gpc = (posB[i].xyz + vec3f(0.5)) * ${DG}.0 - vec3f(0.5);
+  let base = clamp(vec3i(floor(gpc)), vec3i(0), vec3i(${DG - 1}));
+  let f = clamp(gpc - vec3f(base), vec3f(0.0), vec3f(1.0));
+  for (var dz = 0; dz < 2; dz++) { for (var dy = 0; dy < 2; dy++) { for (var dx = 0; dx < 2; dx++) {
+    let n = clamp(base + vec3i(dx, dy, dz), vec3i(0), vec3i(${DG - 1}));
+    let w = abs(f.x - f32(1 - dx)) * abs(f.y - f32(1 - dy)) * abs(f.z - f32(1 - dz));
+    atomicAdd(&densA[n.x + n.y * ${DG} + n.z * ${DG * DG}], i32(w * FIX));
+  }}}
+}`;
+  const densResolve = /* wgsl */`
+@group(0) @binding(0) var<storage, read> densA: array<i32>;
+@group(0) @binding(1) var densW: texture_storage_3d<rgba16float, write>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${DG3}u) { return; }
+  let z = i / ${DG * DG}u; let r = i % ${DG * DG}u;
+  textureStore(densW, vec3i(i32(r % ${DG}u), i32(r / ${DG}u), i32(z)),
+    vec4f(f32(densA[i]) / 65536.0 * ${densNorm.toFixed(6)}, 0.0, 0.0, 0.0));
+}`;
+  const densSmooth = /* wgsl */`
+@group(0) @binding(0) var srcT: texture_3d<f32>;
+@group(0) @binding(1) var dstW: texture_storage_3d<rgba16float, write>;
+@compute @workgroup_size(4,4,4) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  if (any(gid >= vec3u(${DG}u))) { return; }
+  var s = 0.0;
+  for (var dz = -1; dz <= 1; dz++) { for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
+    let c = clamp(vec3i(gid) + vec3i(dx, dy, dz), vec3i(0), vec3i(${DG - 1}));
+    s += textureLoad(srcT, c, 0).r;
+  }}}
+  textureStore(dstW, vec3i(gid), vec4f(s / 27.0, 0.0, 0.0, 0.0));
+}`;
+  const POUR_K = Math.max(64, Math.ceil(P / 600));
+  const pour = /* wgsl */`
+${WGSL_WATERU}
+@group(0) @binding(0) var<uniform> u: WaterU;
+@group(0) @binding(1) var<storage, read_write> posB: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> velB: array<vec4f>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let k = gid.x;
+  if (k >= ${POUR_K}u) { return; }
+  let i = (u32(u.pourCursor) + k) % ${P}u;
+  let a = f32(k) * 2.39996 + u.time * 7.0;
+  let r = sqrt(fract(sin(f32(k) * 12.9898 + u.time * 3.7) * 43758.55)) * 0.05;
+  posB[i] = vec4f(u.pourPos.x + cos(a) * r, u.pourPos.y, u.pourPos.z + sin(a) * r, 1.0);
+  velB[i] = vec4f(0.0, -2.2, 0.0, 0.0);
+}`;
+
+  // ---- caustics: 256^2 light rays refract at the surface, splat onto a 512^2 floor map ----
+  const CR = 256, CT = 512;
+  const cClear = /* wgsl */`
+@group(0) @binding(0) var<storage, read_write> acc: array<atomic<u32>>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x < ${CT * CT}u) { atomicStore(&acc[gid.x], 0u); }
+}`;
+  const cCast = /* wgsl */`
+struct RenderU {
+  camPos: vec3f, fovTan: f32,
+  camRight: vec3f, aspect: f32,
+  camUp: vec3f, time: f32,
+  camFwd: vec3f, mode: f32,
+  lightDir: vec3f, lightIntensity: f32,
+  volSteps: f32, shadowSteps: f32, densityMul: f32, emissMul: f32,
+  absorb: vec3f, isoLevel: f32,
+  bgTint: vec3f, exposure: f32,
+  paletteA: vec3f, targetW: f32,
+  paletteB: vec3f, targetH: f32,
+}
+@group(0) @binding(0) var<uniform> u: RenderU;
+@group(0) @binding(1) var densT: texture_3d<f32>;
+@group(0) @binding(2) var sl: sampler;
+@group(0) @binding(3) var<storage, read_write> acc: array<atomic<u32>>;
+fn dA(p: vec3f) -> f32 { return textureSampleLevel(densT, sl, p + 0.5, 0.0).r; }
+fn boxT(ro: vec3f, rd: vec3f) -> vec2f {
+  let inv = 1.0 / rd;
+  let t0 = (vec3f(-0.5) - ro) * inv;  let t1 = (vec3f(0.5) - ro) * inv;
+  let tmin = min(t0, t1);  let tmax = max(t0, t1);
+  return vec2f(max(max(tmin.x, tmin.y), tmin.z), min(min(tmax.x, tmax.y), tmax.z));
+}
+@compute @workgroup_size(16, 16) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= ${CR}u || gid.y >= ${CR}u) { return; }
+  let ld = normalize(u.lightDir);
+  if (ld.y > -0.05) { return; }
+  var p = vec3f((f32(gid.x) + 0.5) / ${CR}.0 - 0.5, 0.499, (f32(gid.y) + 0.5) / ${CR}.0 - 0.5);
+  var dir = ld;
+  let tEnd = boxT(p, ld).y;
+  let step = tEnd / 80.0;
+  var t = step;
+  for (var i = 0; i < 80; i++) {
+    if (t > tEnd) { break; }
+    let sp = p + ld * t;
+    if (dA(sp) > u.isoLevel) {
+      let e = 1.5 / 128.0;
+      var n = vec3f(dA(sp - vec3f(e, 0.0, 0.0)) - dA(sp + vec3f(e, 0.0, 0.0)),
+                    dA(sp - vec3f(0.0, e, 0.0)) - dA(sp + vec3f(0.0, e, 0.0)),
+                    dA(sp - vec3f(0.0, 0.0, e)) - dA(sp + vec3f(0.0, 0.0, e)));
+      let nl = length(n);
+      if (nl > 1e-5) {
+        let r = refract(ld, n / nl, 0.752);
+        if (length(r) > 0.5) { dir = r; }
+      }
+      p = sp;
+      break;
+    }
+    t += step;
+  }
+  if (dir.y >= -1e-3) { return; }
+  let ft = (${FLOOR_Y} - p.y) / dir.y;
+  let f = p + dir * ft;
+  let uvx = (f.x + 1.6) / 3.2;  let uvz = (f.z + 1.6) / 3.2;
+  if (uvx < 0.0 || uvx >= 1.0 || uvz < 0.0 || uvz >= 1.0) { return; }
+  atomicAdd(&acc[u32(uvx * ${CT}.0) + u32(uvz * ${CT}.0) * ${CT}u], 64u);
+}`;
+  const cResolve = /* wgsl */`
+@group(0) @binding(0) var<storage, read> acc: array<u32>;
+@group(0) @binding(1) var prevT: texture_2d<f32>;
+@group(0) @binding(2) var curW: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(16, 16) fn main(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= ${CT}u || gid.y >= ${CT}u) { return; }
+  var s = 0.0;
+  for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
+    let c = clamp(vec2i(gid.xy) + vec2i(dx, dy), vec2i(0), vec2i(${CT - 1}));
+    s += f32(acc[u32(c.x) + u32(c.y) * ${CT}u]);
+  }}
+  let expected = 64.0 * ${(CR * CR / ((CT / 3.2) * (CT / 3.2))).toFixed(4)};
+  let val = (s / 9.0) / expected;
+  let prev = textureLoad(prevT, vec2i(gid.xy), 0).r;
+  textureStore(curW, vec2i(gid.xy), vec4f(mix(prev, val, 0.25), 0.0, 0.0, 0.0));
+}`;
+  const numWGw = Math.ceil(NC / 256);
+  const wreduce1 = /* wgsl */`
+@group(0) @binding(0) var<storage, read> divB: array<f32>;
+@group(0) @binding(1) var<storage, read_write> partials: array<f32>;
+var<workgroup> sh: array<f32, 256>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) gid: vec3u,
+    @builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wid: vec3u) {
+  var v = 0.0;
+  if (gid.x < ${NC}u) { let dv = divB[gid.x]; v = dv * dv; }
+  sh[li] = v;
+  workgroupBarrier();
+  var s = 128u;
+  while (s > 0u) { if (li < s) { sh[li] += sh[li + s]; } workgroupBarrier(); s = s >> 1u; }
+  if (li == 0u) { partials[wid.x] = sh[0]; }
+}`;
+  const wreduce2 = /* wgsl */`
+@group(0) @binding(0) var<storage, read> partials: array<f32>;
+@group(0) @binding(1) var<storage, read_write> outBuf: array<f32>;
+var<workgroup> sh: array<f32, 256>;
+@compute @workgroup_size(256) fn main(@builtin(local_invocation_index) li: u32) {
+  var s = 0.0;
+  var i = li;
+  while (i < ${numWGw}u) { s += partials[i]; i += 256u; }
+  sh[li] = s;
+  workgroupBarrier();
+  var st = 128u;
+  while (st > 0u) { if (li < st) { sh[li] += sh[li + st]; } workgroupBarrier(); st = st >> 1u; }
+  if (li == 0u) { outBuf[0] = sh[0]; }
+}`;
+  return { NU, NV, NW, NC, numWGw, clearGrid, p2g, pCount, cellTypePass,
+           normU: normalizeC(NU), normV: normalizeC(NV), normW: normalizeC(NW),
+           pGrav,
+           boundU: boundC(NU, `i % ${N + 1}u`),
+           boundV: boundC(NV, `(i / ${N}u) % ${N + 1}u`),
+           boundW: boundC(NW, `i / ${N * N}u`),
+           wdivergence, sorRed: sorC(0), sorBlack: sorC(1), divCorrect,
+           projU: projC(NU, `let face = i % ${N + 1}u; let y = i32((i / ${N + 1}u) % ${N}u); let z = i32(i / ${(N + 1) * N}u); let x = i32(face);`,
+                        'cIdx(x - 1, y, z)', 'cIdx(x, y, z)'),
+           projV: projC(NV, `let face = (i / ${N}u) % ${N + 1}u; let x = i32(i % ${N}u); let z = i32(i / ${N * (N + 1)}u); let y = i32(face);`,
+                        'cIdx(x, y - 1, z)', 'cIdx(x, y, z)'),
+           projW: projC(NW, `let face = i / ${N * N}u; let x = i32(i % ${N}u); let y = i32((i / ${N}u) % ${N}u); let z = i32(face);`,
+                        'cIdx(x, y, z - 1)', 'cIdx(x, y, z)'),
+           g2p, advect, mouseForce, posCorrect, wreduce1, wreduce2, points,
+           densClear, densSplat, densResolve, densSmooth, DG3,
+           cClear, cCast, cResolve, CT: 512, pour, POUR_K };
+}
+
+// ===== GPU-INIT =====
+let gpu = null;
+
+function computePipeline(code, label) {
+  return gpu.device.createComputePipeline({ label, layout: 'auto',
+    compute: { module: makeShader(code, label), entryPoint: 'main' } });
+}
+
+function bindCompute(pass, pipe, resources) {
+  pass.setPipeline(pipe);
+  pass.setBindGroup(0, gpu.device.createBindGroup({ layout: pipe.getBindGroupLayout(0),
+    entries: resources.map((r, i) => ({ binding: i, resource: r })) }));
+}
+
+function makeShader(code, label) {
+  gpu.device.pushErrorScope('validation');
+  const m = gpu.device.createShaderModule({ code, label });
+  m.getCompilationInfo().then(info => info.messages.forEach(msg => {
+    if (msg.type === 'error') {
+      console.error(`[WGSL ${label}] L${msg.lineNum}: ${msg.message}`);
+      toast(`Shader error in ${label} (line ${msg.lineNum})`);
+    }
+  }));
+  gpu.device.popErrorScope().then(e => { if (e) console.error(`[shader ${label}] ${e.message}`); });
+  return m;
+}
+
+async function initGPU() {
+  if (!navigator.gpu) {
+    showFatal('WebGPU not available',
+      'This sandbox requires WebGPU.<br>Verified working on this machine: Chrome 149, Edge 149, Firefox 150.');
+    return null;
+  }
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) {
+    showFatal('No GPU adapter', 'WebGPU adapter request failed. Update your GPU driver or try Chrome/Edge.');
+    return null;
+  }
+  const device = await adapter.requestDevice();
+  device.addEventListener('uncapturederror', ev => console.error('[gpu] ' + ev.error.message));
+  device.lost.then(info => {
+    if (info.reason === 'destroyed') return;
+    if (!sessionStorage.gpuReinit) { sessionStorage.gpuReinit = '1'; location.reload(); }
+    else showFatal('GPU device lost', info.message);
+  });
+  const canvas = document.getElementById('gpucanvas');
+  const context = canvas.getContext('webgpu');
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  context.configure({ device, format, alphaMode: 'opaque',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+  return { device, context, format, canvas };
+}
+
+function resizeCanvas() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(8, Math.floor(gpu.canvas.clientWidth * dpr * CFG.renderScale));
+  const h = Math.max(8, Math.floor(gpu.canvas.clientHeight * dpr * CFG.renderScale));
+  if (gpu.canvas.width !== w || gpu.canvas.height !== h) {
+    gpu.canvas.width = w; gpu.canvas.height = h;
+    if (post.pipe.tonemap) createPostTargets();
+  }
+}
+
+// ===== PIPELINES =====
+const scene = { pipe: null, bg: null, uniformBuf: null };
+let dummyWhite = null;   // 1x1 texture bound as "caustics" in non-water modes
+
+function makeDummyWhite() {
+  const t = gpu.device.createTexture({ label: 'dummyWhite', size: [1, 1], format: 'rgba16float',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+  gpu.device.queue.writeTexture({ texture: t },
+    new Uint16Array([0x3C00, 0x3C00, 0x3C00, 0x3C00]), { bytesPerRow: 8 }, [1, 1]);
+  dummyWhite = { t, v: t.createView() };
+}
+
+function buildScenePipeline() {
+  const module = makeShader(WGSL_RAYTRACE, 'raytrace');
+  scene.pipe = gpu.device.createRenderPipeline({
+    label: 'raytrace', layout: 'auto',
+    vertex: { module, entryPoint: 'vs' },
+    fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
+    primitive: { topology: 'triangle-list' },
+  });
+  scene.uniformBuf = gpu.device.createBuffer({
+    label: 'renderU', size: 160,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  // scene bind groups are owned by the active engine (they bind its volume texture)
+}
+
+const renderUData = new Float32Array(40);
+function writeRenderU(timeSec) {
+  const b = camBasis();
+  const q = QUALITY[CFG.quality];
+  const le = CFG.lightElevation, la = CFG.lightAzimuth;
+  const lightToScene = [-Math.cos(le) * Math.sin(la), -Math.sin(le), -Math.cos(le) * Math.cos(la)];
+  const d = renderUData;
+  d.set(b.pos, 0);            d[3] = FOV_TAN;
+  d.set(b.right, 4);          d[7] = gpu.canvas.width / gpu.canvas.height;
+  d.set(b.up, 8);             d[11] = timeSec;
+  d.set(b.fwd, 12);           d[15] = CFG.mode === 'ink' ? 0 : CFG.mode === 'fire' ? 1 : 2;
+  d.set(lightToScene, 16);    d[19] = CFG.lightIntensity;
+  d[20] = q.volSteps;         d[21] = q.shadowSteps;
+  d[22] = CFG.densityMul;     d[23] = CFG.emissMul;
+  d.set([ (1 - CFG.waterColor[0]) * CFG.absorbStrength,
+          (1 - CFG.waterColor[1]) * CFG.absorbStrength,
+          (1 - CFG.waterColor[2]) * CFG.absorbStrength ], 24);
+  d[27] = 0.5;  // isoLevel
+  d.set([1, 1, 1], 28);       d[31] = CFG.exposure;
+  const pal = PALETTES[CFG.palette] || PALETTES.nebula;
+  d.set(pal[0], 32);          d[35] = gpu.canvas.width;
+  d.set(pal[1], 36);          d[39] = gpu.canvas.height;
+  gpu.device.queue.writeBuffer(scene.uniformBuf, 0, renderUData);
+}
+
+// ===== POST =====
+const post = { hdr: null, hdrView: null, mips: [], pipe: {}, sampler: null, postU: null,
+               bgDown: [], bgUp: [], bgTone: null };
+const postUData = new Float32Array(4);
+
+function buildPostPipelines() {
+  const module = makeShader(WGSL_POST, 'post');
+  const mk = (entry, format, additive) => gpu.device.createRenderPipeline({
+    label: 'post-' + entry, layout: 'auto',
+    vertex: { module, entryPoint: 'vsuv' },
+    fragment: { module, entryPoint: entry, targets: [additive
+      ? { format, blend: { color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                           alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' } } }
+      : { format }] },
+    primitive: { topology: 'triangle-list' },
+  });
+  post.pipe.downFirst = mk('fsDownFirst', 'rgba16float', false);
+  post.pipe.down = mk('fsDown', 'rgba16float', false);
+  post.pipe.up = mk('fsUp', 'rgba16float', true);
+  post.pipe.tonemap = mk('fsTone', gpu.format, false);
+  post.sampler = gpu.device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+  post.postU = gpu.device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+}
+
+function createPostTargets() {
+  if (post.hdr) { post.hdr.destroy(); post.mips.forEach(m => m.tex.destroy()); }
+  const w = gpu.canvas.width, h = gpu.canvas.height;
+  post.hdr = gpu.device.createTexture({ label: 'hdr', size: [w, h], format: 'rgba16float',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+  post.hdrView = post.hdr.createView();
+  post.mips = [];
+  for (let i = 0; i < 5; i++) {
+    const mw = Math.max(1, w >> (i + 1)), mh = Math.max(1, h >> (i + 1));
+    const tex = gpu.device.createTexture({ label: 'bloom' + i, size: [mw, mh], format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+    post.mips.push({ tex, view: tex.createView(), w: mw, h: mh });
+  }
+  post.bgDown = post.mips.map((m, i) => gpu.device.createBindGroup({
+    layout: (i === 0 ? post.pipe.downFirst : post.pipe.down).getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: post.sampler },
+              { binding: 1, resource: i === 0 ? post.hdrView : post.mips[i - 1].view }],
+  }));
+  post.bgUp = post.mips.map((m, i) => i === 0 ? null : gpu.device.createBindGroup({
+    layout: post.pipe.up.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: post.sampler }, { binding: 1, resource: post.mips[i].view }],
+  }));
+  post.bgTone = gpu.device.createBindGroup({
+    layout: post.pipe.tonemap.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: post.sampler }, { binding: 1, resource: post.hdrView },
+              { binding: 2, resource: post.mips[0].view }, { binding: 3, resource: { buffer: post.postU } }],
+  });
+}
+
+// ===== INK-ENGINE =====
+let ink = null;
+const simUData = new Float32Array(24);
+const emitUData = new Float32Array(24);
+const splatState = { active: false, pos: [0, 0, 0], prevPos: null, dir: [0, 0, 0],
+                     color: [0.9, 0.3, 1.2], temp: 0 };
+
+function createInkEngine(N) {
+  const sh = inkShaders(N);
+  const mk3 = (format, label) => {
+    const t = gpu.device.createTexture({ label, size: [N, N, N], dimension: '3d', format,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC });
+    return { t, v: t.createView() };
+  };
+  const e = {
+    N, groups: Math.ceil(N / 4),
+    tex: {
+      vel: [mk3('rgba16float', 'vel0'), mk3('rgba16float', 'vel1')],
+      dye: [mk3('rgba16float', 'dye0'), mk3('rgba16float', 'dye1')],
+      pres: [mk3('r32float', 'pres0'), mk3('r32float', 'pres1')],
+      div: mk3('r32float', 'div'),
+      curl: mk3('rgba16float', 'curl'),
+    },
+    pp: { vel: 0, dye: 0, pres: 0 },
+    pipe: {
+      advectVel: computePipeline(sh.advectVel, 'ink-advectVel'),
+      advectDye: computePipeline(sh.advectDye, 'ink-advectDye'),
+      splat: computePipeline(sh.splat, 'ink-splat'),
+      initSphere: computePipeline(sh.initSphere, 'ink-initSphere'),
+      clearInk: computePipeline(sh.clearInk, 'ink-clear'),
+      curl: computePipeline(sh.curl, 'ink-curl'),
+      forces: computePipeline(sh.forces, 'ink-forces'),
+      divergence: computePipeline(sh.divergence, 'ink-divergence'),
+      jacobi: computePipeline(sh.jacobi, 'ink-jacobi'),
+      project: computePipeline(sh.project, 'ink-project'),
+      reduce1: computePipeline(sh.reduce1, 'ink-reduce1'),
+      reduce2: computePipeline(sh.reduce2, 'ink-reduce2'),
+    },
+    numWG: sh.numWG,
+    partials: gpu.device.createBuffer({ label: 'partials', size: sh.numWG * 4, usage: GPUBufferUsage.STORAGE }),
+    outBuf: gpu.device.createBuffer({ label: 'outBuf', size: 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }),
+    staging: gpu.device.createBuffer({ label: 'staging', size: 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+    simU: gpu.device.createBuffer({ label: 'simU', size: 96,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+    simU2: gpu.device.createBuffer({ label: 'simU2', size: 96,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+    sceneBG: [], resources: [],
+  };
+  e.resources = [e.tex.vel[0].t, e.tex.vel[1].t, e.tex.dye[0].t, e.tex.dye[1].t,
+                 e.tex.pres[0].t, e.tex.pres[1].t, e.tex.div.t, e.tex.curl.t,
+                 e.simU, e.simU2, e.partials, e.outBuf, e.staging];
+  e.sceneBG = [0, 1].map(i => gpu.device.createBindGroup({
+    layout: scene.pipe.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: scene.uniformBuf } },
+              { binding: 1, resource: post.sampler },
+              { binding: 2, resource: e.tex.dye[i].v },
+              { binding: 3, resource: dummyWhite.v }],
+  }));
+  return e;
+}
+
+function writeSimU(dt, tSec) {
+  const d = simUData;
+  d[0] = dt; d[1] = tSec; d[2] = 1 / ink.N; d[3] = 0;
+  d[4] = CFG.vorticity; d[5] = CFG.buoyancy; d[6] = CFG.cooling; d[7] = CFG.dyeDissipation;
+  d[8] = CFG.velDamping; d[9] = splatState.active ? 1 : 0; d[10] = CFG.brushRadius; d[11] = CFG.brushStrength;
+  d.set(splatState.pos, 12); d[15] = splatState.temp;
+  d.set(splatState.dir, 16); d[19] = 0;
+  d.set(splatState.color, 20); d[23] = 0;
+  gpu.device.queue.writeBuffer(ink.simU, 0, simUData);
+}
+
+function stepInk(encoder, dt, tSec) {
+  window.__fluidDebug.simSteps++;
+  writeSimU(dt, tSec);
+  const U = { buffer: ink.simU };
+  const T = ink.tex, pp = ink.pp, g = ink.groups;
+  const pass = encoder.beginComputePass();
+  bindCompute(pass, ink.pipe.advectVel, [U, post.sampler, T.vel[pp.vel].v, T.vel[1 - pp.vel].v]);
+  pass.dispatchWorkgroups(g, g, g);
+  pp.vel ^= 1;
+  if (splatState.active) {
+    bindCompute(pass, ink.pipe.splat, [U, T.vel[pp.vel].v, T.dye[pp.dye].v,
+                                       T.vel[1 - pp.vel].v, T.dye[1 - pp.dye].v]);
+    pass.dispatchWorkgroups(g, g, g);
+    pp.vel ^= 1; pp.dye ^= 1;
+  }
+  if (CFG.emitter) {
+    const ex = 0.06 * Math.sin(tSec * 3.7), ez = 0.06 * Math.sin(tSec * 2.9 + 1.7);
+    const fire = CFG.mode === 'fire';
+    const d2 = emitUData;
+    d2.set(simUData);
+    d2[9] = 1; d2[10] = 0.07; d2[11] = 6.0;                       // active, radius, strength
+    d2.set([ex, -0.42, ez], 12);
+    d2[15] = fire ? 4.0 : 1.2;                                    // temperature
+    d2.set([0, 0.5, 0], 16);
+    const ec = fire ? [0.15, 0.13, 0.12] : v3.scale(paletteColor(tSec), 0.5);
+    d2.set(ec, 20);
+    gpu.device.queue.writeBuffer(ink.simU2, 0, emitUData);
+    bindCompute(pass, ink.pipe.splat, [{ buffer: ink.simU2 }, T.vel[pp.vel].v, T.dye[pp.dye].v,
+                                       T.vel[1 - pp.vel].v, T.dye[1 - pp.dye].v]);
+    pass.dispatchWorkgroups(g, g, g);
+    pp.vel ^= 1; pp.dye ^= 1;
+  }
+  bindCompute(pass, ink.pipe.curl, [T.vel[pp.vel].v, T.curl.v]);
+  pass.dispatchWorkgroups(g, g, g);
+  bindCompute(pass, ink.pipe.forces, [U, T.vel[pp.vel].v, T.curl.v, T.dye[pp.dye].v, T.vel[1 - pp.vel].v]);
+  pass.dispatchWorkgroups(g, g, g);
+  pp.vel ^= 1;
+  bindCompute(pass, ink.pipe.divergence, [T.vel[pp.vel].v, T.div.v]);
+  pass.dispatchWorkgroups(g, g, g);
+  const K = Math.round(CFG.jacobiIters);
+  for (let i = 0; i < K; i++) {
+    bindCompute(pass, ink.pipe.jacobi, [T.pres[pp.pres].v, T.div.v, T.pres[1 - pp.pres].v]);
+    pass.dispatchWorkgroups(g, g, g);
+    pp.pres ^= 1;
+  }
+  bindCompute(pass, ink.pipe.project, [T.vel[pp.vel].v, T.pres[pp.pres].v, T.vel[1 - pp.vel].v]);
+  pass.dispatchWorkgroups(g, g, g);
+  pp.vel ^= 1;
+  bindCompute(pass, ink.pipe.advectDye, [U, post.sampler, T.vel[pp.vel].v,
+                                         T.dye[pp.dye].v, T.dye[1 - pp.dye].v]);
+  pass.dispatchWorkgroups(g, g, g);
+  pp.dye ^= 1;
+  pass.end();
+}
+
+async function divergenceL2Impl() {
+  if (!ink) return -1;
+  const enc = gpu.device.createCommandEncoder();
+  const pass = enc.beginComputePass();
+  bindCompute(pass, ink.pipe.divergence, [ink.tex.vel[ink.pp.vel].v, ink.tex.div.v]);
+  pass.dispatchWorkgroups(ink.groups, ink.groups, ink.groups);
+  bindCompute(pass, ink.pipe.reduce1, [ink.tex.div.v, { buffer: ink.partials }]);
+  pass.dispatchWorkgroups(ink.numWG);
+  bindCompute(pass, ink.pipe.reduce2, [{ buffer: ink.partials }, { buffer: ink.outBuf }]);
+  pass.dispatchWorkgroups(1);
+  pass.end();
+  enc.copyBufferToBuffer(ink.outBuf, 0, ink.staging, 0, 4);
+  gpu.device.queue.submit([enc.finish()]);
+  await ink.staging.mapAsync(GPUMapMode.READ);
+  const sum = new Float32Array(ink.staging.getMappedRange())[0];
+  ink.staging.unmap();
+  return Math.sqrt(sum / (ink.N * ink.N * ink.N));
+}
+
+function f16decode(h) {
+  const s = (h & 0x8000) ? -1 : 1, e = (h >> 10) & 0x1f, m = h & 0x3ff;
+  if (e === 0) return s * m * Math.pow(2, -24);
+  if (e === 31) return m ? NaN : s * Infinity;
+  return s * (1 + m / 1024) * Math.pow(2, e - 15);
+}
+
+async function dyeSampleImpl(ix, iy, iz, which) {   // dev probe: read one voxel [r,g,b,a]
+  if (!ink) return null;
+  const tex = which === 'vel' ? ink.tex.vel[ink.pp.vel].t : ink.tex.dye[ink.pp.dye].t;
+  const buf = gpu.device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const enc = gpu.device.createCommandEncoder();
+  enc.copyTextureToBuffer({ texture: tex, origin: { x: ix, y: iy, z: iz } },
+    { buffer: buf, bytesPerRow: 256, rowsPerImage: 1 }, [1, 1, 1]);
+  gpu.device.queue.submit([enc.finish()]);
+  await buf.mapAsync(GPUMapMode.READ);
+  const u16 = new Uint16Array(buf.getMappedRange(), 0, 4);
+  const out = Array.from(u16, f16decode);
+  buf.unmap(); buf.destroy();
+  return out;
+}
+
+// ===== WATER-ENGINE =====
+let water = null;
+const waterUData = new Float32Array(28);
+
+function fillPoolData(P, frac) {
+  const pos = new Float32Array(P * 4), vel = new Float32Array(P * 4);
+  const y0 = -0.47, y1 = -0.47 + 0.92 * frac;
+  for (let i = 0; i < P; i++) {
+    pos[i * 4] = -0.47 + Math.random() * 0.94;
+    pos[i * 4 + 1] = y0 + Math.random() * (y1 - y0);
+    pos[i * 4 + 2] = -0.47 + Math.random() * 0.94;
+    pos[i * 4 + 3] = 1;
+  }
+  return { pos, vel };
+}
+
+function createWaterEngine() {
+  const N = QUALITY[CFG.quality].waterN;
+  // FLIP needs ~8 particles/cell so no interior cell reads as air; derive P from the fill volume
+  const fillCells = Math.floor((0.94 * N) * (0.94 * N) * (0.92 * N * WATER_FILL));
+  const P = fillCells * 8;
+  const sh = waterShaders(N, P);
+  const S = GPUBufferUsage.STORAGE, CS = GPUBufferUsage.COPY_SRC, CD = GPUBufferUsage.COPY_DST;
+  const mkBuf = (size, label, usage) => gpu.device.createBuffer({ label, size, usage });
+  const e = {
+    P, N, sh,
+    buf: {
+      pos: mkBuf(P * 16, 'pos', S | CD | CS), vel: mkBuf(P * 16, 'vel', S | CD | CS),
+      au: mkBuf(sh.NU * 4, 'au', S), wu: mkBuf(sh.NU * 4, 'wu', S | CS),
+      av: mkBuf(sh.NV * 4, 'av', S), wv: mkBuf(sh.NV * 4, 'wv', S | CS),
+      aw: mkBuf(sh.NW * 4, 'aw', S), ww: mkBuf(sh.NW * 4, 'ww', S | CS),
+      gu: mkBuf(sh.NU * 4, 'gu', S | CS), gv: mkBuf(sh.NV * 4, 'gv', S | CS), gw: mkBuf(sh.NW * 4, 'gw', S | CS),
+      guOld: mkBuf(sh.NU * 4, 'guOld', S | CD), gvOld: mkBuf(sh.NV * 4, 'gvOld', S | CD),
+      gwOld: mkBuf(sh.NW * 4, 'gwOld', S | CD),
+      cnt: mkBuf(sh.NC * 4, 'cnt', S), massC: mkBuf(sh.NC * 4, 'massC', S | CS),
+      cellType: mkBuf(sh.NC * 4, 'cellType', S | CS),
+      div: mkBuf(sh.NC * 4, 'wdiv', S), pres: [mkBuf(sh.NC * 4, 'wpres0', S), mkBuf(sh.NC * 4, 'wpres1', S)],
+      densA: mkBuf(sh.DG3 * 4, 'densA', S),
+      cAcc: mkBuf(512 * 512 * 4, 'cAcc', S),
+    },
+    tex: { dens: [0, 1].map(i => {
+      const t = gpu.device.createTexture({ label: 'dens' + i, size: [DENS_GRID, DENS_GRID, DENS_GRID],
+        dimension: '3d', format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING });
+      return { t, v: t.createView() };
+    }),
+    caustic: [0, 1].map(i => {
+      const t = gpu.device.createTexture({ label: 'caustic' + i, size: [512, 512], format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING });
+      return { t, v: t.createView() };
+    }) },
+    pp: { dens: 0, pres: 0, caust: 0 },
+    pipe: {
+      clearGrid: computePipeline(sh.clearGrid, 'w-clearGrid'),
+      p2g: computePipeline(sh.p2g, 'w-p2g'),
+      pCount: computePipeline(sh.pCount, 'w-pCount'),
+      cellTypePass: computePipeline(sh.cellTypePass, 'w-cellType'),
+      normU: computePipeline(sh.normU, 'w-normU'), normV: computePipeline(sh.normV, 'w-normV'),
+      normW: computePipeline(sh.normW, 'w-normW'),
+      pGrav: computePipeline(sh.pGrav, 'w-pGrav'),
+      boundU: computePipeline(sh.boundU, 'w-boundU'), boundV: computePipeline(sh.boundV, 'w-boundV'),
+      boundW: computePipeline(sh.boundW, 'w-boundW'),
+      wdivergence: computePipeline(sh.wdivergence, 'w-div'),
+      divCorrect: computePipeline(sh.divCorrect, 'w-divCorrect'),
+      sorRed: computePipeline(sh.sorRed, 'w-sorRed'),
+      sorBlack: computePipeline(sh.sorBlack, 'w-sorBlack'),
+      projU: computePipeline(sh.projU, 'w-projU'), projV: computePipeline(sh.projV, 'w-projV'),
+      projW: computePipeline(sh.projW, 'w-projW'),
+      g2p: computePipeline(sh.g2p, 'w-g2p'),
+      advect: computePipeline(sh.advect, 'w-advect'),
+      mouseForce: computePipeline(sh.mouseForce, 'w-mouse'),
+      posCorrect: computePipeline(sh.posCorrect, 'w-posCorrect'),
+      densClear: computePipeline(sh.densClear, 'w-densClear'),
+      densSplat: computePipeline(sh.densSplat, 'w-densSplat'),
+      densResolve: computePipeline(sh.densResolve, 'w-densResolve'),
+      densSmooth: computePipeline(sh.densSmooth, 'w-densSmooth'),
+      cClear: computePipeline(sh.cClear, 'w-cClear'),
+      cCast: computePipeline(sh.cCast, 'w-cCast'),
+      cResolve: computePipeline(sh.cResolve, 'w-cResolve'),
+      pour: computePipeline(sh.pour, 'w-pour'),
+      wreduce1: computePipeline(sh.wreduce1, 'w-reduce1'),
+      wreduce2: computePipeline(sh.wreduce2, 'w-reduce2'),
+    },
+    partials: mkBuf(sh.numWGw * 4, 'w-partials', S),
+    outBuf: mkBuf(4, 'w-out', S | CS),
+    staging: mkBuf(4, 'w-staging', CD | GPUBufferUsage.MAP_READ),
+    waterU: mkBuf(112, 'waterU', GPUBufferUsage.UNIFORM | CD),
+    restDens: 8.0,
+    sceneBG: [], resources: [],
+  };
+  const pm = makeShader(sh.points, 'w-points');
+  e.pipe.points = gpu.device.createRenderPipeline({
+    label: 'w-points', layout: 'auto',
+    vertex: { module: pm, entryPoint: 'vsP' },
+    fragment: { module: pm, entryPoint: 'fsP', targets: [{ format: 'rgba16float' }] },
+    primitive: { topology: 'point-list' },
+  });
+  e.pointsBG = gpu.device.createBindGroup({
+    layout: e.pipe.points.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: scene.uniformBuf } },
+              { binding: 1, resource: { buffer: e.buf.pos } }],
+  });
+  e.sceneBG = [0, 1].map(i => gpu.device.createBindGroup({
+    layout: scene.pipe.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: scene.uniformBuf } },
+              { binding: 1, resource: post.sampler },
+              { binding: 2, resource: e.tex.dens[0].v },           // smoothed field always lands in dens[0]
+              { binding: 3, resource: e.tex.caustic[i].v }],       // index = caustic ping-pong
+  }));
+  const init = fillPoolData(P, WATER_FILL);
+  gpu.device.queue.writeBuffer(e.buf.pos, 0, init.pos);
+  gpu.device.queue.writeBuffer(e.buf.vel, 0, init.vel);
+  e.resources = [...Object.values(e.buf).flat(), e.tex.dens[0].t, e.tex.dens[1].t,
+                 e.tex.caustic[0].t, e.tex.caustic[1].t, e.waterU,
+                 e.partials, e.outBuf, e.staging];
+  return e;
+}
+
+function destroyEngine(e) {
+  if (!e) return;
+  e.resources.forEach(r => { if (r && r.destroy) r.destroy(); });
+}
+
+function writeWaterU(dt, tSec) {
+  const d = waterUData;
+  const gd = v3.norm(CFG.gravityTilt);
+  d[0] = dt; d[1] = tSec; d[2] = CFG.flipBlend; d[3] = CFG.gravity;
+  d.set(gd, 4); d[7] = splatState.active ? 1 : 0;
+  d.set(splatState.ro || [0, 0, 0], 8); d[11] = CFG.brushRadius;
+  d.set(splatState.rd || [0, 0, -1], 12); d[15] = CFG.brushStrength;
+  const pouring = CFG.pour || CFG.autoPour;
+  d.set(splatState.dir, 16); d[19] = pouring ? 1 : 0;
+  let pp2 = [0, 0.45, 0];
+  if (CFG.pour && splatState.ro && splatState.rd && Math.abs(splatState.rd[1]) > 1e-4) {
+    const t = (0.45 - splatState.ro[1]) / splatState.rd[1];
+    if (t > 0) {
+      pp2 = [clamp(splatState.ro[0] + splatState.rd[0] * t, -0.4, 0.4), 0.45,
+             clamp(splatState.ro[2] + splatState.rd[2] * t, -0.4, 0.4)];
+    }
+  }
+  d.set(pp2, 20); d[23] = water.pourCursor || 0;
+  d[24] = water.restDens; d[25] = CFG.densK; d[26] = 0; d[27] = 0;
+  gpu.device.queue.writeBuffer(water.waterU, 0, waterUData);
+}
+
+function stepWater(encoder, dt, tSec) {
+  window.__fluidDebug.simSteps++;
+  writeWaterU(dt, tSec);
+  const B = water.buf, sh = water.sh, P = water.P;
+  const U = { buffer: water.waterU };
+  const wg = n => Math.ceil(n / 256);
+  let pass = encoder.beginComputePass();
+  bindCompute(pass, water.pipe.pGrav, [U, { buffer: B.vel }]);
+  pass.dispatchWorkgroups(wg(P));
+  bindCompute(pass, water.pipe.clearGrid, [{ buffer: B.au }, { buffer: B.wu }, { buffer: B.av },
+    { buffer: B.wv }, { buffer: B.aw }, { buffer: B.ww }, { buffer: B.cnt }, { buffer: B.massC }]);
+  pass.dispatchWorkgroups(wg(sh.NU));
+  bindCompute(pass, water.pipe.p2g, [{ buffer: B.pos }, { buffer: B.vel }, { buffer: B.au },
+    { buffer: B.wu }, { buffer: B.av }, { buffer: B.wv }, { buffer: B.aw }, { buffer: B.ww }]);
+  pass.dispatchWorkgroups(wg(P));
+  bindCompute(pass, water.pipe.pCount, [{ buffer: B.pos }, { buffer: B.cnt }, { buffer: B.massC }]);
+  pass.dispatchWorkgroups(wg(P));
+  bindCompute(pass, water.pipe.cellTypePass, [{ buffer: B.cnt }, { buffer: B.cellType }]);
+  pass.dispatchWorkgroups(wg(sh.NC));
+  bindCompute(pass, water.pipe.normU, [{ buffer: B.au }, { buffer: B.wu }, { buffer: B.gu }]);
+  pass.dispatchWorkgroups(wg(sh.NU));
+  bindCompute(pass, water.pipe.normV, [{ buffer: B.av }, { buffer: B.wv }, { buffer: B.gv }]);
+  pass.dispatchWorkgroups(wg(sh.NV));
+  bindCompute(pass, water.pipe.normW, [{ buffer: B.aw }, { buffer: B.ww }, { buffer: B.gw }]);
+  pass.dispatchWorkgroups(wg(sh.NW));
+  pass.end();
+  encoder.copyBufferToBuffer(B.gu, 0, B.guOld, 0, sh.NU * 4);   // FLIP snapshot (pre-forces)
+  encoder.copyBufferToBuffer(B.gv, 0, B.gvOld, 0, sh.NV * 4);
+  encoder.copyBufferToBuffer(B.gw, 0, B.gwOld, 0, sh.NW * 4);
+  pass = encoder.beginComputePass();
+  bindCompute(pass, water.pipe.boundU, [{ buffer: B.gu }]);
+  pass.dispatchWorkgroups(wg(sh.NU));
+  bindCompute(pass, water.pipe.boundV, [{ buffer: B.gv }]);
+  pass.dispatchWorkgroups(wg(sh.NV));
+  bindCompute(pass, water.pipe.boundW, [{ buffer: B.gw }]);
+  pass.dispatchWorkgroups(wg(sh.NW));
+  // pressure solve
+  bindCompute(pass, water.pipe.wdivergence, [{ buffer: B.cellType }, { buffer: B.gu },
+    { buffer: B.gv }, { buffer: B.gw }, { buffer: B.div }]);
+  pass.dispatchWorkgroups(wg(sh.NC));
+  bindCompute(pass, water.pipe.divCorrect, [U, { buffer: B.cellType }, { buffer: B.massC }, { buffer: B.div }]);
+  pass.dispatchWorkgroups(wg(sh.NC));
+  const K = Math.round(CFG.waterJacobi);
+  for (let i = 0; i < K; i++) {
+    bindCompute(pass, water.pipe.sorRed, [{ buffer: B.cellType }, { buffer: B.div }, { buffer: B.pres[0] }]);
+    pass.dispatchWorkgroups(wg(sh.NC));
+    bindCompute(pass, water.pipe.sorBlack, [{ buffer: B.cellType }, { buffer: B.div }, { buffer: B.pres[0] }]);
+    pass.dispatchWorkgroups(wg(sh.NC));
+  }
+  bindCompute(pass, water.pipe.projU, [{ buffer: B.cellType }, { buffer: B.pres[0] }, { buffer: B.gu }]);
+  pass.dispatchWorkgroups(wg(sh.NU));
+  bindCompute(pass, water.pipe.projV, [{ buffer: B.cellType }, { buffer: B.pres[0] }, { buffer: B.gv }]);
+  pass.dispatchWorkgroups(wg(sh.NV));
+  bindCompute(pass, water.pipe.projW, [{ buffer: B.cellType }, { buffer: B.pres[0] }, { buffer: B.gw }]);
+  pass.dispatchWorkgroups(wg(sh.NW));
+  // grid -> particles, advect, input
+  bindCompute(pass, water.pipe.g2p, [U, { buffer: B.pos }, { buffer: B.vel }, { buffer: B.gu },
+    { buffer: B.gv }, { buffer: B.gw }, { buffer: B.guOld }, { buffer: B.gvOld }, { buffer: B.gwOld }]);
+  pass.dispatchWorkgroups(wg(P));
+  bindCompute(pass, water.pipe.advect, [U, { buffer: B.pos }, { buffer: B.gu },
+    { buffer: B.gv }, { buffer: B.gw }]);
+  pass.dispatchWorkgroups(wg(P));
+  bindCompute(pass, water.pipe.posCorrect, [U, { buffer: B.pos }, { buffer: B.massC }]);
+  pass.dispatchWorkgroups(wg(P));
+  if (splatState.active) {
+    bindCompute(pass, water.pipe.mouseForce, [U, { buffer: B.pos }, { buffer: B.vel }]);
+    pass.dispatchWorkgroups(wg(P));
+  }
+  if (CFG.pour || CFG.autoPour) {
+    bindCompute(pass, water.pipe.pour, [U, { buffer: B.pos }, { buffer: B.vel }]);
+    pass.dispatchWorkgroups(Math.ceil(sh.POUR_K / 64));
+    water.pourCursor = ((water.pourCursor || 0) + sh.POUR_K) % P;
+  }
+  // surface density field for the renderer
+  bindCompute(pass, water.pipe.densClear, [{ buffer: B.densA }]);
+  pass.dispatchWorkgroups(wg(sh.DG3));
+  bindCompute(pass, water.pipe.densSplat, [{ buffer: B.pos }, { buffer: B.densA }]);
+  pass.dispatchWorkgroups(wg(P));
+  bindCompute(pass, water.pipe.densResolve, [{ buffer: B.densA }, water.tex.dens[0].v]);
+  pass.dispatchWorkgroups(wg(sh.DG3));
+  const dg4 = Math.ceil(DENS_GRID / 4);
+  bindCompute(pass, water.pipe.densSmooth, [water.tex.dens[0].v, water.tex.dens[1].v]);
+  pass.dispatchWorkgroups(dg4, dg4, dg4);
+  bindCompute(pass, water.pipe.densSmooth, [water.tex.dens[1].v, water.tex.dens[0].v]);
+  pass.dispatchWorkgroups(dg4, dg4, dg4);
+  // caustics: cast light rays through the fresh density field, splat to the floor map
+  const pc = water.pp;
+  bindCompute(pass, water.pipe.cClear, [{ buffer: B.cAcc }]);
+  pass.dispatchWorkgroups(Math.ceil(512 * 512 / 256));
+  bindCompute(pass, water.pipe.cCast, [{ buffer: scene.uniformBuf }, water.tex.dens[0].v,
+    post.sampler, { buffer: B.cAcc }]);
+  pass.dispatchWorkgroups(16, 16);
+  bindCompute(pass, water.pipe.cResolve, [{ buffer: B.cAcc },
+    water.tex.caustic[pc.caust].v, water.tex.caustic[1 - pc.caust].v]);
+  pass.dispatchWorkgroups(32, 32);
+  pc.caust ^= 1;          // sceneBG[pc.caust] now points at the freshly written map
+  pass.end();
+}
+
+async function waterDivergenceL2Impl() {
+  if (!water) return -1;
+  const B = water.buf, sh = water.sh;
+  const wg = n => Math.ceil(n / 256);
+  const enc = gpu.device.createCommandEncoder();
+  const pass = enc.beginComputePass();
+  bindCompute(pass, water.pipe.wdivergence, [{ buffer: B.cellType }, { buffer: B.gu },
+    { buffer: B.gv }, { buffer: B.gw }, { buffer: B.div }]);
+  pass.dispatchWorkgroups(wg(sh.NC));
+  bindCompute(pass, water.pipe.wreduce1, [{ buffer: B.div }, { buffer: water.partials }]);
+  pass.dispatchWorkgroups(sh.numWGw);
+  bindCompute(pass, water.pipe.wreduce2, [{ buffer: water.partials }, { buffer: water.outBuf }]);
+  pass.dispatchWorkgroups(1);
+  pass.end();
+  enc.copyBufferToBuffer(water.outBuf, 0, water.staging, 0, 4);
+  gpu.device.queue.submit([enc.finish()]);
+  await water.staging.mapAsync(GPUMapMode.READ);
+  const sum = new Float32Array(water.staging.getMappedRange())[0];
+  water.staging.unmap();
+  return Math.sqrt(sum / (water.N * water.N * water.N));
+}
+
+async function readBufF32(buf, floatIdx, count) {   // dev probe
+  const st = gpu.device.createBuffer({ size: Math.max(4 * count, 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const enc = gpu.device.createCommandEncoder();
+  enc.copyBufferToBuffer(buf, floatIdx * 4, st, 0, count * 4);
+  gpu.device.queue.submit([enc.finish()]);
+  await st.mapAsync(GPUMapMode.READ);
+  const out = Array.from(new Float32Array(st.getMappedRange()));
+  st.unmap(); st.destroy();
+  return out;
+}
+
+async function waterProbeImpl() {
+  if (!water) return null;
+  const N = water.N, h = N >> 1, lo = N >> 3;
+  const ui = h + lo * (N + 1) + h * (N + 1) * N;       // u-node low in the pool
+  const vi = h + lo * N + h * N * (N + 1);             // v-node low in the pool
+  const [gu] = await readBufF32(water.buf.gu, ui, 1);
+  const [gv] = await readBufF32(water.buf.gv, vi, 1);
+  const wuRaw = await readBufF32(water.buf.wu, ui, 1); // i32 fixed-point read as f32 bits — probe via int view
+  const st = gpu.device.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const enc = gpu.device.createCommandEncoder();
+  enc.copyBufferToBuffer(water.buf.wu, ui * 4, st, 0, 4);
+  gpu.device.queue.submit([enc.finish()]);
+  await st.mapAsync(GPUMapMode.READ);
+  const wInt = new Int32Array(st.getMappedRange())[0];
+  st.unmap(); st.destroy();
+  return { gu, gv, weightU: wInt / 65536, _ignore: wuRaw };
+}
+
+async function particleStatsImpl() {
+  if (!water) return null;
+  const P = water.P;
+  const st = gpu.device.createBuffer({ size: P * 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const enc = gpu.device.createCommandEncoder();
+  enc.copyBufferToBuffer(water.buf.pos, 0, st, 0, P * 16);
+  gpu.device.queue.submit([enc.finish()]);
+  await st.mapAsync(GPUMapMode.READ);
+  const a = new Float32Array(st.getMappedRange());
+  let minY = 1e9, maxY = -1e9, minX = 1e9, maxX = -1e9, bad = 0, above = 0;
+  const ys = [];
+  for (let i = 0; i < P; i++) {
+    const x = a[i * 4], y = a[i * 4 + 1];
+    if (!isFinite(x) || !isFinite(y)) { bad++; continue; }
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y > 0.3) above++;
+    if ((i & 1023) === 0) ys.push(y);
+  }
+  ys.sort((q, w) => q - w);
+  st.unmap(); st.destroy();
+  return { minY: +minY.toFixed(3), maxY: +maxY.toFixed(3),
+           minX: +minX.toFixed(3), maxX: +maxX.toFixed(3), nonFinite: bad,
+           aboveTop: above, p95Y: +(ys[Math.floor(ys.length * 0.95)] || 0).toFixed(3) };
+}
+
+function clearInkFields() {
+  if (!ink) return;
+  const enc = gpu.device.createCommandEncoder();
+  const pass = enc.beginComputePass();
+  const T = ink.tex, g = ink.groups;
+  bindCompute(pass, ink.pipe.clearInk, [T.vel[0].v, T.dye[0].v]);
+  pass.dispatchWorkgroups(g, g, g);
+  bindCompute(pass, ink.pipe.clearInk, [T.vel[1].v, T.dye[1].v]);
+  pass.dispatchWorkgroups(g, g, g);
+  pass.end();
+  gpu.device.queue.submit([enc.finish()]);
+}
+
+function setMode(m) {
+  const targetEngine = m === 'water' ? 'water' : 'ink';
+  const currentEngine = water ? 'water' : (ink ? 'ink' : null);
+  if (targetEngine !== currentEngine) {        // spec §4/§9: teardown on engine switch
+    if (targetEngine === 'water') {
+      destroyEngine(ink); ink = null;
+      water = createWaterEngine();
+    } else {
+      destroyEngine(water); water = null;
+      ink = createInkEngine(QUALITY[CFG.quality].inkGrid);
+    }
+  }
+  CFG.mode = m;
+  if (m !== 'water') { Object.assign(CFG, MODE_TUNING[m]); clearInkFields(); }
+  refreshUI();
+}
+
+function inkSphere(c, r, color, vel, temp) {   // one-shot seed (absolute, not dt-scaled)
+  simUData.fill(0);
+  simUData[2] = 1 / ink.N; simUData[10] = r;
+  simUData.set(c, 12); simUData[15] = temp || 0;
+  simUData.set(vel || [0, 0, 0], 16); simUData.set(color, 20);
+  gpu.device.queue.writeBuffer(ink.simU, 0, simUData);
+  const enc = gpu.device.createCommandEncoder();
+  const pass = enc.beginComputePass();
+  const T = ink.tex, pp = ink.pp;
+  bindCompute(pass, ink.pipe.initSphere, [{ buffer: ink.simU }, T.vel[pp.vel].v, T.dye[pp.dye].v,
+                                          T.vel[1 - pp.vel].v, T.dye[1 - pp.dye].v]);
+  pass.dispatchWorkgroups(ink.groups, ink.groups, ink.groups);
+  pass.end();
+  gpu.device.queue.submit([enc.finish()]);
+  ink.pp.vel ^= 1; ink.pp.dye ^= 1;
+}
+
+// ===== INPUT =====
+const heldArrows = new Set();
+
+function updateTilt(dtSec, tSec) {
+  const rate = 1.2 * dtSec;
+  if (heldArrows.has('ArrowLeft')) tiltState.az = clamp(tiltState.az - rate, -0.6, 0.6);
+  if (heldArrows.has('ArrowRight')) tiltState.az = clamp(tiltState.az + rate, -0.6, 0.6);
+  if (heldArrows.has('ArrowUp')) tiltState.ax = clamp(tiltState.ax - rate, -0.6, 0.6);
+  if (heldArrows.has('ArrowDown')) tiltState.ax = clamp(tiltState.ax + rate, -0.6, 0.6);
+  if (CFG.autoTilt) {
+    tiltState.az = CFG.autoTilt.amp * Math.sin(2 * Math.PI * CFG.autoTilt.freq * tSec);
+  } else if (heldArrows.size === 0) {
+    tiltState.ax *= 0.97; tiltState.az *= 0.97;     // ease back upright
+  }
+  // rotate (0,-1,0) by ax around X then az around Z
+  const sx = Math.sin(tiltState.ax), cx = Math.cos(tiltState.ax);
+  const sz = Math.sin(tiltState.az), cz = Math.cos(tiltState.az);
+  CFG.gravityTilt = [sz * cx, -cz * cx, sx];
+}
+
+function rayBoxJS(ro, rd) {
+  let tn = -Infinity, tf = Infinity;
+  for (let a = 0; a < 3; a++) {
+    const inv = 1 / rd[a];
+    let t0 = (-0.5 - ro[a]) * inv, t1 = (0.5 - ro[a]) * inv;
+    if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+    tn = Math.max(tn, t0); tf = Math.min(tf, t1);
+  }
+  return [tn, tf];
+}
+
+function setupInput() {
+  const c = gpu.canvas;
+  let orbiting = false, painting = false, lastX = 0, lastY = 0;
+
+  function updateSplat(e) {
+    const r = c.getBoundingClientRect();
+    const nx = ((e.clientX - r.left) / r.width) * 2 - 1;
+    const ny = 1 - ((e.clientY - r.top) / r.height) * 2;
+    const b = camBasis();
+    const aspect = c.width / c.height;
+    const rd = v3.norm([
+      b.fwd[0] + nx * aspect * FOV_TAN * b.right[0] + ny * FOV_TAN * b.up[0],
+      b.fwd[1] + nx * aspect * FOV_TAN * b.right[1] + ny * FOV_TAN * b.up[1],
+      b.fwd[2] + nx * aspect * FOV_TAN * b.right[2] + ny * FOV_TAN * b.up[2],
+    ]);
+    splatState.ro = b.pos;
+    splatState.rd = rd;
+    const [tn, tf] = rayBoxJS(b.pos, rd);
+    if (tn < tf && tf > 0) {
+      const t0 = Math.max(tn, 0);
+      const t = t0 + 0.2 * (tf - t0);
+      const pos = [b.pos[0] + rd[0] * t, b.pos[1] + rd[1] * t, b.pos[2] + rd[2] * t];
+      if (splatState.prevPos) {
+        let dir = v3.scale(v3.sub(pos, splatState.prevPos), 60);
+        const L = Math.hypot(dir[0], dir[1], dir[2]);
+        if (L > 3) dir = v3.scale(dir, 3 / L);
+        splatState.dir = dir;
+      } else {
+        splatState.dir = [0, 0, 0];
+      }
+      splatState.prevPos = pos;
+      splatState.pos = pos;
+      if (CFG.mode === 'fire') {
+        splatState.color = [0.15, 0.13, 0.12];   // soot
+        splatState.temp = 5.0;
+        splatState.dir = [splatState.dir[0], splatState.dir[1] + 0.5, splatState.dir[2]];
+      } else {
+        splatState.color = paletteColor(performance.now() / 1000);
+        splatState.temp = 0;
+      }
+      splatState.active = true;
+    } else {
+      splatState.active = false;
+      splatState.prevPos = null;
+    }
+  }
+
+  c.addEventListener('contextmenu', e => e.preventDefault());
+  c.addEventListener('mousedown', e => {
+    if (e.button === 2) { orbiting = true; lastX = e.clientX; lastY = e.clientY; }
+    if (e.button === 0) { painting = true; updateSplat(e); }
+  });
+  window.addEventListener('mouseup', () => {
+    orbiting = false; painting = false;
+    splatState.active = false; splatState.prevPos = null;
+  });
+  window.addEventListener('mousemove', e => {
+    if (orbiting) {
+      cam.az -= (e.clientX - lastX) * 0.005;
+      cam.el = clamp(cam.el + (e.clientY - lastY) * 0.005, -1.45, 1.45);
+      lastX = e.clientX; lastY = e.clientY;
+    }
+    if (painting) updateSplat(e);
+  });
+  c.addEventListener('wheel', e => {
+    e.preventDefault();
+    cam.dist = clamp(cam.dist * (1 + Math.sign(e.deltaY) * 0.1), 1.2, 6);
+  }, { passive: false });
+  window.addEventListener('keydown', e => {
+    if (e.key.startsWith('Arrow')) { heldArrows.add(e.key); CFG.autoTilt = null; e.preventDefault(); }
+  });
+  window.addEventListener('keyup', e => { heldArrows.delete(e.key); });
+}
+
+// ===== UI =====
+const PANEL_SPEC = [
+  { group: 'Mode', items: [ { type: 'segmented', key: 'mode', options: ['ink', 'fire', 'water'] } ] },
+  { group: 'Brush', items: [
+      { type: 'range', key: 'brushRadius', label: 'Radius', min: 0.02, max: 0.2, step: 0.005 },
+      { type: 'range', key: 'brushStrength', label: 'Strength', min: 1, max: 20, step: 0.5 },
+      { type: 'toggle', key: 'pour', label: 'Pour', modes: ['water'] } ] },
+  { group: 'Physics', items: [
+      { type: 'range', key: 'vorticity', label: 'Vorticity', min: 0, max: 8, step: 0.1, modes: ['ink', 'fire'] },
+      { type: 'range', key: 'velDamping', label: 'Damping', min: 0, max: 0.5, step: 0.01, modes: ['ink', 'fire'] },
+      { type: 'range', key: 'buoyancy', label: 'Buoyancy', min: 0, max: 6, step: 0.1, modes: ['ink', 'fire'] },
+      { type: 'range', key: 'cooling', label: 'Cooling', min: 0, max: 3, step: 0.05, modes: ['fire'] },
+      { type: 'range', key: 'dyeDissipation', label: 'Fade', min: 0, max: 0.5, step: 0.01, modes: ['ink'] },
+      { type: 'range', key: 'jacobiIters', label: 'Solver iters', min: 20, max: 80, step: 1, modes: ['ink', 'fire'] },
+      { type: 'range', key: 'flipBlend', label: 'FLIP blend', min: 0.8, max: 1.0, step: 0.005, modes: ['water'] },
+      { type: 'range', key: 'gravity', label: 'Gravity', min: 0, max: 25, step: 0.5, modes: ['water'] } ] },
+  { group: 'Look', items: [
+      { type: 'palette', key: 'palette', modes: ['ink'] },
+      { type: 'range', key: 'lightAzimuth', label: 'Light angle', min: -3.14, max: 3.14, step: 0.01 },
+      { type: 'range', key: 'lightElevation', label: 'Light height', min: 0.1, max: 1.5, step: 0.01 },
+      { type: 'range', key: 'lightIntensity', label: 'Light power', min: 0, max: 20, step: 0.1 },
+      { type: 'range', key: 'exposure', label: 'Exposure', min: 0.2, max: 3, step: 0.05 },
+      { type: 'range', key: 'bloomAmount', label: 'Bloom', min: 0, max: 1, step: 0.02 },
+      { type: 'color3', key: 'waterColor', label: 'Water tint', modes: ['water'] },
+      { type: 'range', key: 'absorbStrength', label: 'Absorption', min: 1, max: 12, step: 0.25, modes: ['water'] } ] },
+  { group: 'Presets', items: [ { type: 'presets' } ] },
+  { group: 'Performance', items: [
+      { type: 'segmented', key: 'quality', options: ['low', 'high', 'ultra'] },
+      { type: 'range', key: 'renderScale', label: 'Render scale', min: 0.6, max: 1.0, step: 0.05 },
+      { type: 'toggle', key: 'autoRenderScale', label: 'Auto scale' },
+      { type: 'buttons', actions: ['pause', 'step', 'reset'] } ] },
+];
+
+const PRESETS = {
+  'Ink Drop':     { mode: 'ink',  cfg: { vorticity: 1.6, dyeDissipation: 0.01, palette: 'nebula' },
+                    init: [['sphere', { c: [0, 0.3, 0], r: 0.16, colorFrom: 0, vel: [0, -1.2, 0] }]] },
+  'Nebula Drift': { mode: 'ink',  cfg: { vorticity: 4.5, velDamping: 0.0, dyeDissipation: 0.0, palette: 'nebula' },
+                    init: [['sphere', { c: [-0.2, 0, 0.1], r: 0.14, colorFrom: 0, vel: [0.4, 0.2, 0] }],
+                           ['sphere', { c: [0.2, 0.1, -0.1], r: 0.14, colorFrom: 1, vel: [-0.4, -0.1, 0.2] }]] },
+  'Smoke Column': { mode: 'ink',  cfg: { vorticity: 2.8, buoyancy: 2.2, palette: 'monoink', emitter: true }, init: [] },
+  'Campfire':     { mode: 'fire', cfg: { buoyancy: 3.2, cooling: 1.4, vorticity: 3.5 }, init: [] },
+  'Inferno':      { mode: 'fire', cfg: { buoyancy: 5.0, cooling: 0.9, vorticity: 6.0, brushStrength: 14 }, init: [] },
+  'Calm Pool':    { mode: 'water', cfg: { flipBlend: 0.95, gravity: 9.8, autoTilt: null, autoPour: false, pour: false },
+                    init: [['fillPool']] },
+  'Stormy Tank':  { mode: 'water', cfg: { flipBlend: 0.99, gravity: 12, autoTilt: { amp: 0.5, freq: 0.3 }, autoPour: false, pour: false },
+                    init: [['fillPool']] },
+  'Waterfall':    { mode: 'water', cfg: { flipBlend: 0.97, gravity: 9.8, autoTilt: null, autoPour: true, pour: false },
+                    init: [['fillPool']] },
+};
+
+let lastPreset = null;
+const uiItems = [];
+
+function applyPreset(name) {
+  const p = PRESETS[name];
+  if (!p) return;
+  lastPreset = name;
+  setMode(p.mode);
+  Object.assign(CFG, p.cfg);
+  for (const op of p.init || []) {
+    if (op[0] === 'sphere') {
+      const o = op[1];
+      const pal = PALETTES[CFG.palette] || PALETTES.nebula;
+      inkSphere(o.c, o.r, pal[o.colorFrom] || pal[0], o.vel, 0);
+    } else if (op[0] === 'fillPool' && water) {
+      const init = fillPoolData(water.P, WATER_FILL);
+      gpu.device.queue.writeBuffer(water.buf.pos, 0, init.pos);
+      gpu.device.queue.writeBuffer(water.buf.vel, 0, init.vel);
+      tiltState.ax = 0; tiltState.az = 0;
+    }
+  }
+  refreshUI();
+}
+
+function setQuality(q) {
+  CFG.quality = q;
+  if (water) { destroyEngine(water); water = createWaterEngine(); }
+  if (ink) {
+    destroyEngine(ink); ink = createInkEngine(QUALITY[q].inkGrid);
+    if (lastPreset) applyPreset(lastPreset);
+    else inkSphere([0, 0.15, 0], 0.18, (PALETTES[CFG.palette] || PALETTES.nebula)[0], [0, 0, 0], 0);
+  }
+}
+
+function stepOnce() {
+  const was = CFG.paused;
+  CFG.paused = false;
+  window.__fluidDebug.tick(1);
+  CFG.paused = was;
+}
+
+function fmtVal(v) { return Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(2); }
+
+function buildUI() {
+  const panel = document.getElementById('panel');
+  panel.innerHTML = '';
+  uiItems.length = 0;
+  for (const grp of PANEL_SPEC) {
+    const det = el('details', 'grp', panel);
+    det.open = (grp.group === 'Mode' || grp.group === 'Presets');
+    el('summary', null, det).textContent = grp.group;
+    for (const item of grp.items) {
+      let node = null;
+      if (item.type === 'range') {
+        node = el('div', 'row', det);
+        el('label', null, node).textContent = item.label || item.key;
+        const inp = el('input', null, node);
+        inp.type = 'range'; inp.min = item.min; inp.max = item.max; inp.step = item.step;
+        inp.value = CFG[item.key];
+        const val = el('span', 'val', node);
+        val.textContent = fmtVal(CFG[item.key]);
+        inp.oninput = () => { CFG[item.key] = parseFloat(inp.value); val.textContent = fmtVal(CFG[item.key]); };
+        item._sync = () => { inp.value = CFG[item.key]; val.textContent = fmtVal(CFG[item.key]); };
+      } else if (item.type === 'segmented') {
+        node = el('div', 'seg', det);
+        for (const opt of item.options) {
+          const b = el('button', null, node);
+          b.textContent = opt;
+          b.onclick = () => {
+            if (item.key === 'mode') setMode(opt);
+            else if (item.key === 'quality') setQuality(opt);
+            else CFG[item.key] = opt;
+            refreshUI();
+          };
+        }
+        item._sync = () => {
+          [...node.children].forEach((b, i) => b.classList.toggle('on', CFG[item.key] === item.options[i]));
+        };
+      } else if (item.type === 'toggle') {
+        node = el('div', 'row', det);
+        el('label', null, node).textContent = item.label || item.key;
+        const inp = el('input', null, node);
+        inp.type = 'checkbox'; inp.checked = !!CFG[item.key];
+        inp.onchange = () => { CFG[item.key] = inp.checked; };
+        item._sync = () => { inp.checked = !!CFG[item.key]; };
+      } else if (item.type === 'palette') {
+        node = el('div', 'swatches', det);
+        for (const name of Object.keys(PALETTES)) {
+          const sw = el('div', 'sw', node);
+          const [a, b] = PALETTES[name];
+          const css = c => `rgb(${c.map(v => Math.round(clamp(v, 0, 1) * 255)).join(',')})`;
+          sw.style.background = `linear-gradient(135deg, ${css(a)}, ${css(b)})`;
+          sw.title = name;
+          sw.onclick = () => { CFG.palette = name; refreshUI(); };
+        }
+        item._sync = () => {
+          [...node.children].forEach((sw, i) =>
+            sw.classList.toggle('on', Object.keys(PALETTES)[i] === CFG.palette));
+        };
+      } else if (item.type === 'color3') {
+        node = el('div', 'row', det);
+        el('label', null, node).textContent = item.label || item.key;
+        const inp = el('input', null, node);
+        inp.type = 'color';
+        const toHex = c => '#' + c.map(v => Math.round(clamp(v, 0, 1) * 255).toString(16).padStart(2, '0')).join('');
+        inp.value = toHex(CFG[item.key]);
+        inp.oninput = () => {
+          CFG[item.key] = [1, 3, 5].map(i => parseInt(inp.value.slice(i, i + 2), 16) / 255);
+        };
+        item._sync = () => { inp.value = toHex(CFG[item.key]); };
+      } else if (item.type === 'presets') {
+        node = el('div', 'presets', det);
+        for (const name of Object.keys(PRESETS)) {
+          const b = el('button', null, node);
+          b.textContent = name;
+          b.onclick = () => applyPreset(name);
+        }
+        item._sync = () => {};
+      } else if (item.type === 'buttons') {
+        node = el('div', 'btns', det);
+        for (const act of item.actions) {
+          const b = el('button', null, node);
+          b.textContent = act;
+          b.onclick = () => {
+            if (act === 'pause') { CFG.paused = !CFG.paused; b.textContent = CFG.paused ? 'resume' : 'pause'; }
+            else if (act === 'step') stepOnce();
+            else if (act === 'reset') { clearInkFields(); if (lastPreset) applyPreset(lastPreset); }
+          };
+        }
+        item._sync = () => {};
+      }
+      if (node) uiItems.push({ node, item });
+    }
+  }
+  refreshUI();
+}
+
+function refreshUI() {
+  for (const { node, item } of uiItems) {
+    node.style.display = (!item.modes || item.modes.includes(CFG.mode)) ? '' : 'none';
+    if (item._sync) item._sync();
+  }
+}
+
+function toast(msg, ms = 4000) {
+  let wrap = document.getElementById('toasts');
+  if (!wrap) { wrap = el('div', null, document.body); wrap.id = 'toasts'; }
+  while (wrap.children.length >= 4) wrap.firstChild.remove();
+  const t = el('div', 'toast', wrap);
+  t.textContent = msg;
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 450); }, ms);
+}
+
+// ===== MAIN-LOOP =====
+let lastT = 0, frameCount = 0, reinitFlagCleared = false, slowFrames = 0, fastChecks = 0;
+let lumaResolve = null, lumaBuf = null, lumaMapping = false;
+
+function meanLuma() {
+  if (!gpu) return Promise.resolve(0);
+  if (!lumaBuf) {
+    lumaBuf = gpu.device.createBuffer({ size: 64 * 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  }
+  return new Promise(res => { lumaResolve = res; });
+}
+
+function scheduleFrame() {
+  // rAF is suspended for hidden/occluded pages; keep simulating at 30 Hz so the
+  // page (and the automated verification harness) stays live in the background.
+  if (document.visibilityState === 'hidden') setTimeout(() => frame(performance.now()), 33);
+  else requestAnimationFrame(frame);
+}
+
+function frame(tMs) {
+  try { frameBody(tMs); }
+  catch (e) { console.error('frame: ' + (e && e.stack || e)); }
+  scheduleFrame();   // never let one bad frame kill the loop
+}
+
+function frameBody(tMs) {
+  const dt = lastT ? Math.min(tMs - lastT, 100) : 16.7;
+  lastT = tMs;
+  lastFrameWall = performance.now();
+  emaMs = emaMs * 0.95 + dt * 0.05;
+  frameCount++;
+  if (frameCount > 300 && !reinitFlagCleared) {
+    sessionStorage.removeItem('gpuReinit');
+    reinitFlagCleared = true;
+  }
+  // watchdog + dynamic resolution: only meaningful when actually visible (hidden tabs are
+  // timer-throttled, which would trigger false positives)
+  if (document.visibilityState === 'visible') {
+    if (dt > 250) { slowFrames++; } else { slowFrames = 0; }
+    if (slowFrames >= 30 && !CFG.paused) {
+      CFG.paused = true; slowFrames = 0;
+      toast('Simulation paused: sustained slow frames');
+    }
+    if (CFG.autoRenderScale && frameCount % 30 === 0) {
+      if (emaMs > 16.7 && CFG.renderScale > 0.6) {
+        CFG.renderScale = Math.max(0.6, +(CFG.renderScale - 0.05).toFixed(2)); fastChecks = 0;
+      } else if (emaMs < 12.5 && CFG.renderScale < 1.0) {
+        fastChecks++;
+        if (fastChecks >= 3) { CFG.renderScale = Math.min(1.0, +(CFG.renderScale + 0.05).toFixed(2)); fastChecks = 0; }
+      } else { fastChecks = 0; }
+    }
+  }
+
+  resizeCanvas();
+  writeRenderU(tMs / 1000);
+
+  postUData[0] = CFG.bloomAmount; postUData[1] = CFG.exposure; postUData[2] = tMs / 1000;
+  gpu.device.queue.writeBuffer(post.postU, 0, postUData);
+
+  const encoder = gpu.device.createCommandEncoder();
+  const tex = gpu.context.getCurrentTexture();
+  // 0) simulation
+  const simDt = Math.min(dt / 1000, 1 / 45);
+  if (CFG.mode === 'water') updateTilt(simDt, tMs / 1000);
+  if (!CFG.paused) {
+    if (CFG.mode === 'water' && water) stepWater(encoder, simDt, tMs / 1000);
+    else if (ink) stepInk(encoder, simDt, tMs / 1000);
+  }
+  // 1) raytrace -> HDR
+  const eng = CFG.mode === 'water' ? water : ink;
+  let pass = encoder.beginRenderPass({
+    colorAttachments: [{ view: post.hdrView, loadOp: 'clear', storeOp: 'store',
+      clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+  });
+  pass.setPipeline(scene.pipe);
+  pass.setBindGroup(0, CFG.mode === 'water' ? water.sceneBG[water.pp.caust] : ink.sceneBG[ink.pp.dye]);
+  pass.draw(3);
+  pass.end();
+  // 1b) debug particle overlay (water dev view)
+  if (CFG.mode === 'water' && water && CFG.debugParticles) {
+    pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: post.hdrView, loadOp: 'load', storeOp: 'store' }],
+    });
+    pass.setPipeline(water.pipe.points);
+    pass.setBindGroup(0, water.pointsBG);
+    pass.draw(water.P);
+    pass.end();
+  }
+  // 2) bloom downsample
+  for (let i = 0; i < 5; i++) {
+    pass = encoder.beginRenderPass({ colorAttachments: [{ view: post.mips[i].view,
+      loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
+    pass.setPipeline(i === 0 ? post.pipe.downFirst : post.pipe.down);
+    pass.setBindGroup(0, post.bgDown[i]);
+    pass.draw(3);
+    pass.end();
+  }
+  // 3) bloom upsample (additive into the mip above)
+  for (let i = 4; i >= 1; i--) {
+    pass = encoder.beginRenderPass({ colorAttachments: [{ view: post.mips[i - 1].view,
+      loadOp: 'load', storeOp: 'store' }] });
+    pass.setPipeline(post.pipe.up);
+    pass.setBindGroup(0, post.bgUp[i]);
+    pass.draw(3);
+    pass.end();
+  }
+  // 4) tonemap -> swapchain
+  pass = encoder.beginRenderPass({ colorAttachments: [{ view: tex.createView(),
+    loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
+  pass.setPipeline(post.pipe.tonemap);
+  pass.setBindGroup(0, post.bgTone);
+  pass.draw(3);
+  pass.end();
+
+  if (lumaResolve && !lumaMapping) {
+    const cw = Math.min(64, tex.width), ch = Math.min(64, tex.height);
+    const ox = Math.max(0, (tex.width >> 1) - (cw >> 1)), oy = Math.max(0, (tex.height >> 1) - (ch >> 1));
+    encoder.copyTextureToBuffer({ texture: tex, origin: { x: ox, y: oy } },
+      { buffer: lumaBuf, bytesPerRow: 256 }, [cw, ch, 1]);
+    lumaMapping = true;
+    gpu.device.queue.submit([encoder.finish()]);
+    lumaBuf.mapAsync(GPUMapMode.READ).then(() => {
+      const a = new Uint8Array(lumaBuf.getMappedRange());
+      let s = 0; const chSum = [0, 0, 0];
+      for (let y = 0; y < ch; y++) {
+        for (let x = 0; x < cw; x++) {
+          const o = y * 256 + x * 4;
+          s += a[o] + a[o + 1] + a[o + 2];
+          chSum[0] += a[o]; chSum[1] += a[o + 1]; chSum[2] += a[o + 2];
+        }
+      }
+      window.__fluidDebug.lastCenterRGB = chSum.map(v => +(v / (cw * ch * 255)).toFixed(4));
+      lumaBuf.unmap();
+      lumaMapping = false;
+      const r = lumaResolve; lumaResolve = null;
+      if (r) r(s / (cw * ch * 3 * 255));
+    }).catch(e => {
+      lumaMapping = false;
+      const r = lumaResolve; lumaResolve = null;
+      if (r) r(-1);
+      console.error('meanLuma: ' + e);
+    });
+  } else {
+    gpu.device.queue.submit([encoder.finish()]);
+  }
+}
+
+const hud = document.getElementById('hud');
+setInterval(() => {
+  if (!gpu) return;
+  hud.textContent = `${window.__fluidDebug.fps} FPS · ${window.__fluidDebug.frameMs} ms · ` +
+    `${CFG.mode}${ink ? ' ' + ink.N + '³' : ''} · scale ${CFG.renderScale.toFixed(2)}` +
+    (CFG.paused ? ' · PAUSED' : '');
+}, 250);
+
+async function init() {
+  try {
+    gpu = await initGPU();
+    if (!gpu) return;
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+    buildScenePipeline();
+    buildPostPipelines();
+    createPostTargets();
+    makeDummyWhite();
+    ink = createInkEngine(QUALITY[CFG.quality].inkGrid);
+    inkSphere([0, 0.15, 0], 0.18, [0.9, 0.3, 1.2]);
+    setupInput();
+    buildUI();
+    scheduleFrame();
+  } catch (e) {
+    console.error(String(e));
+    showFatal('Initialization failed', String(e));
+  }
+}
+init();
+</script>
+</body>
+</html>
